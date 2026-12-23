@@ -36,6 +36,8 @@ import com.ambient.android.display.VirtualDisplayManager
 import com.ambient.android.handoff.UserConfirmActivity
 import com.ambient.android.settings.AiSettingsStore
 import com.ambient.android.shell.ShellBridge
+import com.ambient.android.trigger.AmbientTriggerActivity
+import com.ambient.android.trigger.AmbientWakeWord
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -50,6 +52,9 @@ class AmbientService : Service() {
         const val ACTION_CANCEL = "com.ambient.android.CANCEL_HANDOFF"
         const val ACTION_HANDOFF = "com.ambient.android.HANDOFF"
         const val ACTION_SHELL_CHANGED = "com.ambient.android.SHELL_CHANGED"
+        /** Explicit, user-initiated wake-word listening. Never sent automatically. */
+        const val ACTION_WAKE_START = "com.ambient.android.WAKE_START"
+        const val ACTION_WAKE_STOP = "com.ambient.android.WAKE_STOP"
         const val EXTRA_TASK = "task"
         const val EXTRA_TOKEN = "handoff_token"
         const val EXTRA_REASON = "handoff_reason"
@@ -70,6 +75,8 @@ class AmbientService : Service() {
     @Volatile private var displayId = 0
     @Volatile private var bankPackage = ""
     @Volatile private var hadShell = false
+    private var wakeWord: AmbientWakeWord? = null
+    @Volatile private var wakeWordRequested = false
     private var handoffToken: String? = null
     private var handoffReason: String? = null
     private val revocation = object : BroadcastReceiver() {
@@ -117,6 +124,7 @@ class AmbientService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: ACTION_START
         if (action == ACTION_STOP) { stopSession(); return START_NOT_STICKY }
+        if (action == ACTION_WAKE_STOP) { stopWakeWord(); return START_NOT_STICKY }
         if ((action == ACTION_RESUME || action == ACTION_CANCEL) && !isRunning) { stopSelf(); return START_NOT_STICKY }
         if (AmbientAccessibilityService.connected == null || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             ProbeLog.warn("ACCESSIBILITY_AND_NOTIFICATIONS_REQUIRED")
@@ -131,6 +139,7 @@ class AmbientService : Service() {
         }
         when (action) {
             ACTION_SHELL_CHANGED -> updateNotification()
+            ACTION_WAKE_START -> startWakeWord()
             ACTION_RUN -> {
                 val task = intent?.getStringExtra(EXTRA_TASK).orEmpty().trim()
                 if (task.isEmpty() || task.length > 2000) ProbeLog.warn("AGENT_TASK_INVALID")
@@ -205,17 +214,56 @@ class AmbientService : Service() {
             .putExtra(EXTRA_REASON, handoffReason).putExtra(EXTRA_PACKAGE, bankPackage))
     }
 
+    /**
+     * Starts wake-word ("Ambient") listening. ONLY reached from ACTION_WAKE_START, which Dart sends
+     * from an explicit user toggle — the microphone is never started automatically by this service.
+     */
+    private fun startWakeWord() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            ProbeLog.warn("WAKE_WORD_RECORD_AUDIO_NOT_GRANTED")
+            return
+        }
+        if (wakeWord?.isListening() == true) return
+        val word = (wakeWord ?: AmbientWakeWord().also { wakeWord = it }).apply { configure("ambient") }
+        word.setListener(object : AmbientWakeWord.Listener {
+            override fun onListeningChanged(listening: Boolean) {
+                ProbeLog.info("WAKE_WORD_LISTENING=$listening")
+                handler.post { if (!destroyed) updateNotification() }
+            }
+            override fun onHeard(text: String) = Unit
+            override fun onError(message: String) = ProbeLog.warn("WAKE_WORD_ERROR $message")
+        })
+        word.setTaskListener { task ->
+            ProbeLog.info("WAKE_WORD_TASK")
+            worker.execute { if (!destroyed) startAgent(task) }
+        }
+        if (!word.start(applicationContext)) { ProbeLog.warn("WAKE_WORD_START_FAILED"); wakeWord = null } else wakeWordRequested = true
+    }
+
+    private fun stopWakeWord() {
+        wakeWordRequested = false
+        wakeWord?.stop()
+        updateNotification()
+    }
+
+    /** True only while the user-requested recognizer is actually listening. */
+    fun isWakeWordListening(): Boolean = wakeWord?.isListening() == true
+
     private fun notification(): Notification {
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val content = if (handoffToken == null) Intent(this, MainActivity::class.java) else
             Intent(this, UserConfirmActivity::class.java).putExtra(EXTRA_TOKEN, handoffToken)
                 .putExtra(EXTRA_REASON, handoffReason).putExtra(EXTRA_PACKAGE, bankPackage)
         val stop = PendingIntent.getService(this, 7, Intent(this, AmbientService::class.java).setAction(ACTION_STOP), flags)
+        val talk = PendingIntent.getActivity(this, 9, AmbientTriggerActivity.intentFor(this), flags)
+        val wakeLabel = if (wakeWord?.isListening() == true) "Wake word: on" else "Talk to Ambient"
         return Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("Ambient is active")
             .setContentText(handoffReason ?: if (bridge.isConnected()) "Tap to stop" else "Main-screen-only: ADB bridge disconnected. Tap to stop.")
             .setContentIntent(if (handoffToken == null) stop else PendingIntent.getActivity(this, 8, content, flags)).setOngoing(true)
             .addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel), "Stop", stop).build())
+            // "Talk to Ambient" opens the mic only when the user taps it. Never auto-started.
+            .addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_btn_speak_now), wakeLabel, talk).build())
             .build()
     }
     private fun updateNotification() {
@@ -226,6 +274,8 @@ class AmbientService : Service() {
     private fun stopSession() { generation.incrementAndGet(); loop?.close(); stopSelf() }
     override fun onDestroy() {
         destroyed = true; isRunning = false; generation.incrementAndGet(); loop?.close()
+        wakeWordRequested = false
+        wakeWord?.destroy(); wakeWord = null
         unregisterReceiver(revocation)
         worker.execute {
             try { displays.close() } catch (exception: RuntimeException) { ProbeLog.error("Display cleanup failed", exception) }

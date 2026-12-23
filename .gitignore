@@ -10,3 +10,5 @@ android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
 local.properties
 .idea/
 *.iml
+# Locally exported APKs and build reports (never committed in this repo).
+dist/

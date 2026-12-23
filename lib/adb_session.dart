@@ -8,8 +8,61 @@ import 'pairing_runner.dart';
 import 'platform_api.dart';
 import 'shell_bridge.dart';
 
+/// Performs the real pairing exchange so [AdbSession] and the auto-pair flow
+/// share one code path (and one cancellation model). Tests inject a fake.
+abstract class PairingTransport {
+  Future<PairingOutcome> pair(
+    String host,
+    int port,
+    String code,
+    AdbCrypto crypto,
+  );
+
+  void cancel();
+}
+
+class _IsolatePairingTransport implements PairingTransport {
+  _IsolatePairingTransport(this._runner);
+  final PairingRunner _runner;
+
+  @override
+  Future<PairingOutcome> pair(
+    String host,
+    int port,
+    String code,
+    AdbCrypto crypto,
+  ) => _runner.pair(host, port, code, crypto);
+
+  @override
+  void cancel() => _runner.cancel();
+}
+
+/// Opens the ADB connection and verifies it, returning the live bridge. Tests
+/// inject a replacement, which is how `SHELL_CONNECTED=true` is proven to be
+/// unreachable without a verified shell.
+typedef ShellEntry = Future<ShellBridge> Function(AdbConnection connection);
+
+/// Establishes the raw ADB transport for [connection].
+///
+/// Returns `null` on success, or a diagnostic line on failure. Injectable so a
+/// test can exercise the whole connect/verify state machine without a socket.
+typedef TransportEstablish = Future<String?> Function(AdbConnection connection);
+
+/// Reports whether the transport for [connection] is still live.
+///
+/// Defaults to [AdbConnection.connected]; injectable for the same reason as
+/// [TransportEstablish].
+typedef TransportAlive = bool Function(AdbConnection connection);
+
+/// The one and only shell verification command. `SHELL_CONNECTED` may only
+/// become true after this returns exit code 0 with this exact output line.
+const String shellVerificationCommand = 'echo __AMBIENT_SHELL_OK__';
+const String shellVerificationMarker = '__AMBIENT_SHELL_OK__';
+
 class AdbSession {
-  AdbSession(this.platform, this.onChanged) : identity = AdbIdentity(platform) {
+  AdbSession(this.platform, this.onChanged, {PairingTransport? pairing})
+    : identity = AdbIdentity(platform),
+      _pairing = pairing ?? _IsolatePairingTransport(PairingRunner()) {
     PlatformApi.shell.setMethodCallHandler((call) async {
       if (call.method == 'disconnect') {
         await disconnect();
@@ -26,8 +79,27 @@ class AdbSession {
   final PlatformApi platform;
   final void Function() onChanged;
   final AdbIdentity identity;
-  final pairing = PairingRunner();
+  final PairingTransport _pairing;
   AdbConnection? _connection;
+
+  /// Opens the ADB connection and verifies it. Defaults to [openAndVerify];
+  /// injectable so a test can prove that `connected` is gated on the marker.
+  ShellEntry entry = openAndVerify;
+
+  /// Establishes the ADB transport. Defaults to [establishTransport].
+  TransportEstablish establish = establishTransport;
+
+  /// Checks transport liveness. Defaults to the real connection state.
+  TransportAlive alive = _defaultAlive;
+
+  static bool _defaultAlive(AdbConnection connection) => connection.connected;
+
+  /// Values that a *failed* auto-pair attempt legitimately detected, offered to
+  /// Manual Setup as prefill. The pairing code is never included here: a code
+  /// is single-use and must be re-read from the phone.
+  String? manualHost;
+  int? manualPairingPort;
+  int? manualConnectionPort;
   StreamSubscription<bool>? _state;
   ShellBridge? bridge;
   bool connected = false;
@@ -86,28 +158,40 @@ class AdbSession {
         0;
   }
 
+  /// Runs only the pairing exchange, leaving the connection untouched. Used by
+  /// the auto-pair flow, which must confirm the pairing dialog natively before
+  /// opening the connection port.
+  Future<void> pair(
+    String host,
+    int pairPort,
+    String code, {
+    bool disconnectFirst = true,
+  }) async {
+    validate(host, pairPort);
+    if (!RegExp(r'^[0-9]{6}$').hasMatch(code)) {
+      throw ArgumentError('Enter the six-digit pairing code');
+    }
+    if (disconnectFirst) await disconnect();
+    final generation = _generation;
+    await platform.log('PAIRING_MODE=FLUTTER_ADB');
+    final crypto = await identity.load();
+    if (generation != _generation) throw StateError('PAIRING_CANCELLED');
+    final paired = await _pairing.pair(host, pairPort, code, crypto);
+    if (!paired.success) {
+      throw StateError(paired.error ?? 'AdbPairing.pair returned false');
+    }
+    if (generation != _generation) throw StateError('PAIRING_CANCELLED');
+    await platform.log('PAIRED=true');
+  }
+
   Future<void> pairAndConnect(
     String host,
     int pairPort,
     String code,
     int connectPort,
   ) async {
-    validate(host, pairPort);
     validate(host, connectPort);
-    if (!RegExp(r'^[0-9]{6}$').hasMatch(code)) {
-      throw ArgumentError('Enter the six-digit pairing code');
-    }
-    await disconnect();
-    final generation = _generation;
-    await platform.log('PAIRING_MODE=FLUTTER_ADB');
-    final crypto = await identity.load();
-    if (generation != _generation) throw StateError('PAIRING_CANCELLED');
-    final paired = await pairing.pair(host, pairPort, code, crypto);
-    if (!paired.success) {
-      throw StateError(paired.error ?? 'AdbPairing.pair returned false');
-    }
-    if (generation != _generation) throw StateError('PAIRING_CANCELLED');
-    await platform.log('PAIRED=true');
+    await pair(host, pairPort, code);
     await connect(host, connectPort);
   }
 
@@ -117,7 +201,6 @@ class AdbSession {
     final generation = _generation;
     final crypto = await identity.load();
     if (generation != _generation) throw StateError('CONNECT_CANCELLED');
-    String? diagnostic;
     final candidate = AdbConnection(host, port, crypto, verbose: true);
     _connection = candidate;
     _state = candidate.onConnectionChanged.listen((value) {
@@ -129,40 +212,15 @@ class AdbSession {
       }
     });
     try {
-      final ready = await runZoned<Future<bool>>(
-        () => candidate.connect(),
-        zoneSpecification: ZoneSpecification(
-          print: (self, parent, zone, line) {
-            if (line.startsWith('Failed to connect to ADB:') ||
-                line.startsWith('TLS handshake failed:') ||
-                line.startsWith('Error sending adb data:')) {
-              diagnostic = line;
-            }
-          },
-        ),
-      ).timeout(const Duration(seconds: 15));
-      if (!ready) {
-        throw StateError(
-          diagnostic ?? 'AdbConnection.connect returned false without an error diagnostic',
-        );
-      }
-      bridge = ShellBridge(candidate);
-      await bridge!.open().timeout(const Duration(seconds: 12));
-      final check = await bridge!.exec('echo __AMBIENT_SHELL_OK__');
-      if (check.exitCode != 0 ||
-          !check.output
-              .split(RegExp(r'\r?\n'))
-              .any((line) => line.trim() == '__AMBIENT_SHELL_OK__')) {
-        throw StateError(
-          'ADB connection did not return the shell verification marker',
-        );
-      }
-      if (generation != _generation || !candidate.connected) {
+      final diagnostic = await establish(candidate);
+      if (diagnostic != null) throw StateError(diagnostic);
+      bridge = await entry(candidate);
+      if (generation != _generation || !alive(candidate)) {
         throw StateError('CONNECT_CANCELLED');
       }
       connected = true;
       await platform.call<void>('shell.state', {'connected': true});
-      if (!connected || !candidate.connected) {
+      if (!connected || !alive(candidate)) {
         throw StateError(
           'ADB disconnected while attaching the native shell bridge',
         );
@@ -175,12 +233,51 @@ class AdbSession {
       } catch (cleanup) {
         await platform.log('DISCONNECT_FAILED: $cleanup');
       }
-      await platform.log('CONNECT_FAILED: ${diagnostic ?? error.toString()}');
-      Error.throwWithStackTrace(
-        diagnostic == null ? error : StateError(diagnostic!),
-        stack,
+      await platform.log('CONNECT_FAILED: $error');
+      Error.throwWithStackTrace(error, stack);
+    }
+  }
+
+  /// The production [TransportEstablish]: TCP connect plus the ADB handshake,
+  /// with verbose output filtered down to real diagnostics. Returns `null` on
+  /// success or a diagnostic line on failure.
+  static Future<String?> establishTransport(AdbConnection candidate) async {
+    String? diagnostic;
+    final ready = await runZoned<Future<bool>>(
+      () => candidate.connect(),
+      zoneSpecification: ZoneSpecification(
+        print: (self, parent, zone, line) {
+          if (line.startsWith('Failed to connect to ADB:') ||
+              line.startsWith('TLS handshake failed:') ||
+              line.startsWith('Error sending adb data:')) {
+            diagnostic = line;
+          }
+        },
+      ),
+    ).timeout(const Duration(seconds: 15));
+    if (!ready) {
+      return diagnostic ??
+          'AdbConnection.connect returned false without an error diagnostic';
+    }
+    return null;
+  }
+
+  /// The production [ShellEntry]: attach the shell bridge, then prove the
+  /// channel is really usable. `connected` stays false unless the verification
+  /// command returns exit code 0 with the exact marker line.
+  static Future<ShellBridge> openAndVerify(AdbConnection candidate) async {
+    final bridge = ShellBridge(candidate);
+    await bridge.open().timeout(const Duration(seconds: 12));
+    final check = await bridge.exec(shellVerificationCommand);
+    if (check.exitCode != 0 ||
+        !check.output
+            .split(RegExp(r'\r?\n'))
+            .any((line) => line.trim() == shellVerificationMarker)) {
+      throw StateError(
+        'ADB connection did not return the shell verification marker',
       );
     }
+    return bridge;
   }
 
   Future<void> disconnect() => _disconnectFuture ??= _disconnect();
@@ -189,7 +286,7 @@ class AdbSession {
     _disconnecting = true;
     _generation++;
     connected = false;
-    pairing.cancel();
+    _pairing.cancel();
     final state = _state;
     final shell = bridge;
     final connection = _connection;

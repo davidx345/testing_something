@@ -28,4 +28,6 @@ dependencies {
     implementation(project(":agent-core"))
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    // Added for the JVM tests of the pure pairing parser (android/app/src/test/...).
+    testImplementation("junit:junit:4.13.2")
 }

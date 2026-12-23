@@ -4,10 +4,22 @@ Flutter is the main application. Dart owns on-device ADB pairing and shell sessi
 `flutter_adb ^1.0.0` (locked to 1.0.0). Kotlin implements Android platform capabilities.
 Package `com.ambient.android`; minSdk 33; targetSdk 35; version 0.5.0.
 
+**Stage 2** adds consent-first auto-pairing and the on-device "Ambient" trigger, so a normal
+user does not type an IP, a port, or the six-digit code. The Stage 1 manual UI is preserved
+under "Manual setup (advanced)" and is the automatic fallback.
+See [Stage 2 details and hardware caveats](docs/stage2-autopair.md).
+
 ```text
 pubspec.yaml / pubspec.lock
 lib/
-  main.dart                 Flutter pairing, probe, agent and AI settings UI
+  main.dart                 app entry: ConsentScreen, manual setup, trigger routing
+  consent_screen.dart       single-button consent disclosure (app entry point)
+  autopair_flow.dart        consent -> autopair -> pair -> connect -> verify pipeline
+  autopair_contract.dart    defensive decoding/validation of auto-pair events
+  manual_screen.dart        preserved Stage 1 UI (Pairing/Probe/Agent/AI tabs)
+  trigger.dart              trigger mode model and controller
+  trigger_screen.dart       Quick Settings tile vs wake-word settings
+  device_controller.dart    injectable platform interface (testable, no device needed)
   adb_identity.dart         persistent AdbCrypto identity
   pairing_runner.dart       cancellable AdbPairing.pair worker
   adb_session.dart          verified AdbConnection and connection lifecycle
@@ -16,11 +28,14 @@ lib/
 android/
   app/                      Flutter Android host and Kotlin platform plugin
     .../platform/           AmbientPlugin, DartAdbTransport, encrypted identity store
+    .../pairing/            PairingScreenParser, AutoPairCoordinator
+    .../trigger/            Quick Settings tile, trigger activity, wake word
     .../service/            persistent AmbientService
     .../handoff/            background notification handoff Activity
   settings.gradle.kts       includes the native libraries below
 contracts/                  native display, shell and agent contracts
-display-backend/            virtual display, launch, accessibility and probe
+display-backend/            virtual display, launch, accessibility, probe,
+                            DeviceOwnerProvisioning
 shell-session/              native ShellBridge delegates to Dart ADB transport
 agent-core/                 Kotlin Planner, ActionExecutor, HandoffPolicy, AgentLoop
 test/                       Flutter tests

@@ -20,13 +20,16 @@ import com.ambient.android.contracts.AgentAction
 import com.ambient.android.agent.ScreenReader
 import com.ambient.android.agent.HandoffPolicy
 import com.ambient.android.display.AppLauncher
+import com.ambient.android.display.DeviceOwnerProvisioning
 import com.ambient.android.display.DisplayAccessibility
 import com.ambient.android.display.DisplayProbe
 import com.ambient.android.display.ProbeLog
 import com.ambient.android.display.VirtualDisplayManager
+import com.ambient.android.pairing.AutoPairCoordinator
 import com.ambient.android.service.AmbientService
 import com.ambient.android.settings.AiSettingsStore
 import com.ambient.android.shell.ShellBridge
+import com.ambient.android.trigger.AmbientWakeWord
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -35,6 +38,9 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.PluginRegistry
 import java.util.concurrent.Executors
+
+private const val PREFS = "ambient_prefs"
+private const val KEY_TRIGGER_MODE = "trigger_mode"
 
 class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermissionsResultListener, EventChannel.StreamHandler {
     private lateinit var context: Context
@@ -49,6 +55,20 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
     private var activity: Activity? = null
     private var activityBinding: ActivityPluginBinding? = null
     private var sink: EventChannel.EventSink? = null
+    /**
+     * `ambient/autopair` sink. Payload shapes (never contains the raw pairing code except in the
+     * single `credentials` event, which Dart consumes and does not log):
+     *   {type:"step", step:"DEV_OPTIONS_ENABLING"|"WIRELESS_DEBUGGING"|"READING_CODE"|
+     *          "WAITING_FOR_DART"|"CONNECTION_PORT"|"DONE"}
+     *   {type:"credentials", host:String, pairingPort:Int, code:String}
+     *   {type:"connectionPort", host:String, port:Int}
+     *   {type:"requiresUserAction", instruction:String}
+     *   {type:"error", error:String, treeDump:String?}   // treeDump is 6-digit redacted
+     */
+    private var autoPairSink: EventChannel.EventSink? = null
+    private var autoPair: AutoPairCoordinator? = null
+    /** Mirrors the last user-requested wake-word state so `trigger.status` is honest. */
+    @Volatile private var wakeRequested = false
     private var permissionResult: MethodChannel.Result? = null
     private var probeResult: MethodChannel.Result? = null
     private val receiver = object : BroadcastReceiver() {
@@ -69,12 +89,31 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
         probe = DisplayProbe(VirtualDisplayManager(context, accessibility, ShellBridge(context, transport)))
         subscription = ProbeLog.subscribe { emit(mapOf("type" to "log", "line" to it)) }
         EventChannel(binding.binaryMessenger, "ambient/events").setStreamHandler(this)
+        EventChannel(binding.binaryMessenger, "ambient/autopair").setStreamHandler(autoPairHandler)
+        autoPair = AutoPairCoordinator(context).apply { setListener(::emitAutoPair) }
         channel.setMethodCallHandler(::handle)
         context.registerReceiver(receiver, IntentFilter(AmbientService.ACTION_HANDOFF).apply { addAction(AmbientAccessibilityService.ACTION_ACCESS_REVOKED) }, Context.RECEIVER_NOT_EXPORTED)
     }
     private fun emit(event: Map<String, Any?>) { main.post { sink?.success(event) } }
     override fun onListen(arguments: Any?, events: EventChannel.EventSink) { sink = events }
     override fun onCancel(arguments: Any?) { sink = null }
+
+    private val autoPairHandler = object : EventChannel.StreamHandler {
+        override fun onListen(arguments: Any?, events: EventChannel.EventSink) { autoPairSink = events }
+        override fun onCancel(arguments: Any?) { autoPairSink = null }
+    }
+
+    /** Translates coordinator events into the Dart contract. Never logs the pairing code. */
+    private fun emitAutoPair(event: AutoPairCoordinator.Event) {
+        val payload: Map<String, Any?> = when (event) {
+            is AutoPairCoordinator.Event.StepEvent -> mapOf("type" to "step", "step" to AutoPairCoordinator.wireStep(event.step))
+            is AutoPairCoordinator.Event.Credentials -> mapOf("type" to "credentials", "host" to event.host, "pairingPort" to event.pairingPort, "code" to event.code)
+            is AutoPairCoordinator.Event.ConnectionPort -> mapOf("type" to "connectionPort", "host" to event.host, "port" to event.port)
+            is AutoPairCoordinator.Event.RequiresUserAction -> mapOf("type" to "requiresUserAction", "instruction" to event.instruction)
+            is AutoPairCoordinator.Event.Error -> mapOf("type" to "error", "error" to event.error, "treeDump" to event.treeDump)
+        }
+        main.post { autoPairSink?.success(payload) }
+    }
 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
         try {
@@ -138,6 +177,74 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
                 "service.stop" -> { if (AmbientService.isRunning) context.startService(Intent(context, AmbientService::class.java).setAction(AmbientService.ACTION_STOP)); else transport.close(); result.success(null) }
                 "agent.resume", "agent.cancel" -> { require(AmbientService.isRunning) { "Session has ended" }; val token = requireNotNull(call.argument<String>("token")); context.startService(Intent(context, AmbientService::class.java).setAction(if (call.method == "agent.resume") AmbientService.ACTION_RESUME else AmbientService.ACTION_CANCEL).putExtra(AmbientService.EXTRA_TOKEN, token)); result.success(null) }
                 "handoff.openBank" -> { val pkg = requireNotNull(call.argument<String>("package")); require(pkg in AppLauncher.TARGET_PACKAGES); context.packageManager.getLaunchIntentForPackage(pkg)?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), ActivityOptions.makeBasic().setLaunchDisplayId(0).toBundle()) }; result.success(null) }
+                // ------------------------------------------------------------------ auto-pair
+                "autopair.start" -> {
+                    check(AmbientAccessibilityService.connected != null) { "Enable AmbientAccessibilityService first" }
+                    val coordinator = autoPair ?: AutoPairCoordinator(context).also { autoPair = it; it.setListener(::emitAutoPair) }
+                    coordinator.start()
+                    result.success(null)
+                }
+                "autopair.confirmPaired" -> { autoPair?.confirmPaired(); result.success(null) }
+                "autopair.readConnectionPort" -> async(result) {
+                    val (port, host) = autoPair?.readConnectionPort() ?: (null to null)
+                    mapOf("host" to host, "port" to port)
+                }
+                "autopair.abort" -> { autoPair?.abort(); result.success(null) }
+                "autopair.dumpTree" -> async(result) { autoPair?.dumpTree() ?: "" }
+                // Reports the ONE genuine automation path for the two gated toggles.
+                // Without device-owner provisioning this returns honest false/needs-user
+                // values instead of claiming Developer options were enabled by a click.
+                "provisioning.status" -> async(result) {
+                    val provisioning = DeviceOwnerProvisioning(context)
+                    mapOf(
+                        "deviceOwner" to provisioning.isDeviceOwner,
+                        "developmentSettingsEnabled" to provisioning.developmentSettingsEnabled(),
+                        "adbEnabled" to provisioning.adbEnabled(),
+                        "instructions" to provisioning.provisioningInstructions(),
+                    )
+                }
+                "provisioning.enableDevelopmentSettings" -> async(result) {
+                    val outcome = DeviceOwnerProvisioning(context).enableDevelopmentSettings()
+                    ProbeLog.info("PROVISION_DEV_OPTIONS status=${outcome.status} detail=${outcome.detail}")
+                    mapOf("status" to outcome.status.name, "ok" to outcome.ok, "detail" to outcome.detail)
+                }
+                "provisioning.enableAdb" -> async(result) {
+                    val outcome = DeviceOwnerProvisioning(context).enableAdb()
+                    ProbeLog.info("PROVISION_ADB status=${outcome.status} detail=${outcome.detail}")
+                    mapOf("status" to outcome.status.name, "ok" to outcome.ok, "detail" to outcome.detail)
+                }
+                // ------------------------------------------------------------------ trigger
+                "trigger.configure" -> result.success(mapOf(
+                    "speechAvailable" to AmbientWakeWord.available(context),
+                    "wakeWord" to AmbientWakeWord.DEFAULT_WAKE_WORD,
+                ))
+                "trigger.setMode" -> {
+                    val mode = requireNotNull(call.argument<String>("mode"))
+                    require(mode in setOf("tile", "wake")) { "Unsupported trigger mode: $mode" }
+                    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_TRIGGER_MODE, mode).apply()
+                    result.success(null)
+                }
+                "trigger.status" -> result.success(mapOf(
+                    "mode" to context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_TRIGGER_MODE, "tile"),
+                    "serviceRunning" to AmbientService.isRunning,
+                    "wakeWordConfigured" to wakeRequested,
+                    "speechAvailable" to AmbientWakeWord.available(context),
+                    "micPermission" to (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED),
+                ))
+                // Wake-word listening is only ever started by this explicit user-driven call.
+                "wake.start", "wake.stop" -> {
+                    check(AmbientAccessibilityService.connected != null) { "Enable AmbientAccessibilityService first" }
+                    check(context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) { "Allow Ambient notifications first" }
+                    val start = call.method == "wake.start"
+                    if (start) {
+                        check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) { "Allow microphone access first" }
+                        wakeRequested = true
+                    } else wakeRequested = false
+                    val intent = Intent(context, AmbientService::class.java)
+                        .setAction(if (start) AmbientService.ACTION_WAKE_START else AmbientService.ACTION_WAKE_STOP)
+                    if (AmbientService.isRunning) context.startService(intent) else context.startForegroundService(intent)
+                    result.success(null)
+                }
                 else -> result.notImplemented()
             }
         } catch (exception: Exception) { result.error(exception.javaClass.simpleName, exception.message, null) }
@@ -153,5 +260,5 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
     override fun onDetachedFromActivityForConfigChanges() = onDetachedFromActivity()
     override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) = onAttachedToActivity(binding)
     override fun onDetachedFromActivity() { activityBinding?.removeRequestPermissionsResultListener(this); activityBinding = null; activity = null; permissionResult?.error("CANCELLED", "Activity detached", null); permissionResult = null }
-    override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) { context.unregisterReceiver(receiver); subscription.close(); probe.close(); transport.close(); channel.setMethodCallHandler(null); worker.shutdown() }
+    override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) { context.unregisterReceiver(receiver); subscription.close(); probe.close(); transport.close(); autoPair?.abort(); channel.setMethodCallHandler(null); worker.shutdown() }
 }

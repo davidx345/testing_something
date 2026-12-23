@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Minimal device-admin policy declaration.
+
+  The app is not provisioned as device owner by default. This file only enables
+  the optional, user-performed `dpm set-device-owner` step that makes the gated
+  Developer options / ADB toggles automatable. No destructive policies are used.
+-->
+<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-policies>
+        <!-- Required only so the device-owner component is valid; no restriction is applied. -->
+        <force-lock />
+    </uses-policies>
+</device-admin>
