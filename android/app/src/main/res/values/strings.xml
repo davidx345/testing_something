@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Ambient Android</string>
+    <string name="accessibility_service_name">AmbientAccessibilityService</string>
+    <string name="accessibility_description">Ambient can read app text and controls and dispatch taps on the virtual test display. Enable only for a test you consent to. Disable this service to stop the session.</string>
+</resources>

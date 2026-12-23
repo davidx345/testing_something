@@ -1,0 +1,157 @@
+package com.ambient.android.platform
+
+import android.Manifest
+import android.app.Activity
+import android.app.ActivityOptions
+import android.app.NotificationManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.util.Log
+import com.ambient.android.AmbientAccessibilityService
+import com.ambient.android.contracts.ScreenBounds
+import com.ambient.android.contracts.AgentAction
+import com.ambient.android.agent.ScreenReader
+import com.ambient.android.agent.HandoffPolicy
+import com.ambient.android.display.AppLauncher
+import com.ambient.android.display.DisplayAccessibility
+import com.ambient.android.display.DisplayProbe
+import com.ambient.android.display.ProbeLog
+import com.ambient.android.display.VirtualDisplayManager
+import com.ambient.android.service.AmbientService
+import com.ambient.android.settings.AiSettingsStore
+import com.ambient.android.shell.ShellBridge
+import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.embedding.engine.plugins.activity.ActivityAware
+import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.PluginRegistry
+import java.util.concurrent.Executors
+
+class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermissionsResultListener, EventChannel.StreamHandler {
+    private lateinit var context: Context
+    private lateinit var channel: MethodChannel
+    lateinit var transport: DartAdbTransport
+        private set
+    private lateinit var probe: DisplayProbe
+    private lateinit var accessibility: DisplayAccessibility
+    private lateinit var subscription: AutoCloseable
+    private val worker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private var activity: Activity? = null
+    private var activityBinding: ActivityPluginBinding? = null
+    private var sink: EventChannel.EventSink? = null
+    private var permissionResult: MethodChannel.Result? = null
+    private var probeResult: MethodChannel.Result? = null
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AmbientService.ACTION_HANDOFF) emit(mapOf("type" to "handoff", "token" to intent.getStringExtra(AmbientService.EXTRA_TOKEN),
+                "reason" to intent.getStringExtra(AmbientService.EXTRA_REASON), "package" to intent.getStringExtra(AmbientService.EXTRA_PACKAGE)))
+            else if (intent?.action == AmbientAccessibilityService.ACTION_ACCESS_REVOKED) {
+                probeResult?.error("ACCESSIBILITY_REVOKED", "Accessibility access revoked", null); probeResult = null
+                probe.stop(); transport.close(); ProbeLog.warn("ACCESSIBILITY_REVOKED")
+            }
+        }
+    }
+    override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        context = binding.applicationContext
+        channel = MethodChannel(binding.binaryMessenger, "ambient/platform")
+        transport = DartAdbTransport(MethodChannel(binding.binaryMessenger, "ambient/shell"))
+        accessibility = DisplayAccessibility { AmbientAccessibilityService.connected }
+        probe = DisplayProbe(VirtualDisplayManager(context, accessibility, ShellBridge(context, transport)))
+        subscription = ProbeLog.subscribe { emit(mapOf("type" to "log", "line" to it)) }
+        EventChannel(binding.binaryMessenger, "ambient/events").setStreamHandler(this)
+        channel.setMethodCallHandler(::handle)
+        context.registerReceiver(receiver, IntentFilter(AmbientService.ACTION_HANDOFF).apply { addAction(AmbientAccessibilityService.ACTION_ACCESS_REVOKED) }, Context.RECEIVER_NOT_EXPORTED)
+    }
+    private fun emit(event: Map<String, Any?>) { main.post { sink?.success(event) } }
+    override fun onListen(arguments: Any?, events: EventChannel.EventSink) { sink = events }
+    override fun onCancel(arguments: Any?) { sink = null }
+
+    private fun handle(call: MethodCall, result: MethodChannel.Result) {
+        try {
+            when (call.method) {
+                "identity.read" -> async(result) { AdbIdentityStore(context).read() }
+                "identity.write" -> { val value = requireNotNull(call.argument<String>("value")); async(result) { AdbIdentityStore(context).write(value); null } }
+                "log" -> { val line = requireNotNull(call.argument<String>("line")).take(2000); Log.i("AmbientPair", line); emit(mapOf("type" to "log", "line" to line)); result.success(null) }
+                "shell.state" -> {
+                    transport.connected = call.argument<Boolean>("connected") == true
+                    if (!transport.connected) {
+                        probeResult?.error("SHELL_DISCONNECTED", "ADB shell disconnected", null); probeResult = null
+                        probe.stop()
+                    }
+                    if (AmbientService.isRunning) context.startService(Intent(context, AmbientService::class.java)
+                        .setAction(if (transport.connected) AmbientService.ACTION_SHELL_CHANGED else AmbientService.ACTION_STOP))
+                    result.success(null)
+                }
+                "accessibility.open" -> { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); result.success(null) }
+                "developer.open" -> { context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); result.success(null) }
+                "permissions" -> {
+                    if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) result.success(true)
+                    else {
+                        check(permissionResult == null) { "Permission request already pending" }
+                        val host = checkNotNull(activity) { "Foreground Flutter Activity required" }
+                        permissionResult = result
+                        host.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7714)
+                    }
+                }
+                "resolveComponent" -> { val pkg = requireNotNull(call.argument<String>("package")); require(pkg in AppLauncher.TARGET_PACKAGES); async(result) {
+                    val intent = context.packageManager.getLaunchIntentForPackage(pkg)
+                    intent?.component?.flattenToString() ?: intent?.let { context.packageManager.resolveActivity(it, 0)?.activityInfo }?.let { "${it.packageName}/${it.name}" }
+                } }
+                "probe.create" -> probe.createDisplay { result.success(it) }
+                "probe.launch" -> probe.launchBankApp { result.success(it) }
+                "probe.tap" -> probe.tapCenter { result.success(it) }
+                "probe.run" -> {
+                    check(probeResult == null) { "Probe already running" }; probeResult = result
+                    probe.smokeDisplayLaunch { if (probeResult === result) { probeResult = null; result.success(mapOf("displayId" to it.displayId, "package" to it.packageName, "lines" to it.lines, "error" to it.error)) } }
+                }
+                "probe.release" -> { probeResult?.error("PROBE_CANCELLED", "Probe stopped by user", null); probeResult = null; probe.stop { result.success(null) } }
+                "tree.read" -> { val id = requireNotNull(call.argument<Int>("displayId")); async(result) { val root = accessibility.readTree(id); mapOf("readable" to (root != null), "nodes" to DisplayAccessibility.countNodes(root)) } }
+                "gesture.tap" -> { val id = requireNotNull(call.argument<Int>("displayId")); val x = requireNotNull(call.argument<Int>("x")); val y = requireNotNull(call.argument<Int>("y")); async(result) { accessibility.tapNode(id, Rect(x, y, x + 1, y + 1)) } }
+                "text.type" -> { val id = requireNotNull(call.argument<Int>("displayId")); val view = requireNotNull(call.argument<String>("viewId")); val text = requireNotNull(call.argument<String>("text")); async(result) { accessibility.typeTextInto(id, view, text) } }
+                "text.inspect" -> { val id = requireNotNull(call.argument<Int>("displayId")); val view = requireNotNull(call.argument<String>("viewId")); val text = requireNotNull(call.argument<String>("text")); async(result) {
+                    val state = ScreenReader { accessibility.readTree(it) }.read(id)
+                    val target = state.nodes.firstOrNull { it.viewId == view && it.editable && it.enabled }
+                    val reason = if (state.packageName !in AppLauncher.TARGET_PACKAGES) "Unsupported active app" else HandoffPolicy.actionReason(state, AgentAction.TypeInto(view, text), target)
+                    val focused = accessibility.readTree(id)?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)?.viewIdResourceName == view
+                    mapOf("allowed" to (reason == null && target != null), "reason" to reason, "focused" to focused)
+                } }
+                "ai.read" -> async(result) { val cfg = AiSettingsStore(context).load(); mapOf("endpoint" to cfg.endpoint, "model" to cfg.model, "key" to cfg.apiKey) }
+                "ai.save" -> { val endpoint = requireNotNull(call.argument<String>("endpoint")); val model = requireNotNull(call.argument<String>("model")); val key = requireNotNull(call.argument<String>("key")); async(result) { AiSettingsStore(context).save(endpoint, model, key); null } }
+                "service.start", "agent.run" -> {
+                    check(AmbientAccessibilityService.connected != null) { "Enable AmbientAccessibilityService first" }
+                    check(context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED && context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) { "Allow Ambient notifications first" }
+                    val intent = Intent(context, AmbientService::class.java).setAction(if (call.method == "agent.run") AmbientService.ACTION_RUN else AmbientService.ACTION_START)
+                    if (call.method == "agent.run") { val task = requireNotNull(call.argument<String>("task")); require(task.isNotBlank() && task.length <= 2000); intent.putExtra(AmbientService.EXTRA_TASK, task) }
+                    if (AmbientService.isRunning) context.startService(intent) else context.startForegroundService(intent)
+                    result.success(null)
+                }
+                "service.stop" -> { if (AmbientService.isRunning) context.startService(Intent(context, AmbientService::class.java).setAction(AmbientService.ACTION_STOP)); else transport.close(); result.success(null) }
+                "agent.resume", "agent.cancel" -> { require(AmbientService.isRunning) { "Session has ended" }; val token = requireNotNull(call.argument<String>("token")); context.startService(Intent(context, AmbientService::class.java).setAction(if (call.method == "agent.resume") AmbientService.ACTION_RESUME else AmbientService.ACTION_CANCEL).putExtra(AmbientService.EXTRA_TOKEN, token)); result.success(null) }
+                "handoff.openBank" -> { val pkg = requireNotNull(call.argument<String>("package")); require(pkg in AppLauncher.TARGET_PACKAGES); context.packageManager.getLaunchIntentForPackage(pkg)?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), ActivityOptions.makeBasic().setLaunchDisplayId(0).toBundle()) }; result.success(null) }
+                else -> result.notImplemented()
+            }
+        } catch (exception: Exception) { result.error(exception.javaClass.simpleName, exception.message, null) }
+    }
+    private fun async(result: MethodChannel.Result, action: () -> Any?) {
+        worker.execute { try { val value = action(); main.post { result.success(value) } } catch (exception: Exception) { main.post { result.error(exception.javaClass.simpleName, exception.message, null) } } }
+    }
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray): Boolean {
+        if (requestCode != 7714) return false
+        permissionResult?.success(grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED); permissionResult = null; return true
+    }
+    override fun onAttachedToActivity(binding: ActivityPluginBinding) { activity = binding.activity; activityBinding = binding; binding.addRequestPermissionsResultListener(this) }
+    override fun onDetachedFromActivityForConfigChanges() = onDetachedFromActivity()
+    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) = onAttachedToActivity(binding)
+    override fun onDetachedFromActivity() { activityBinding?.removeRequestPermissionsResultListener(this); activityBinding = null; activity = null; permissionResult?.error("CANCELLED", "Activity detached", null); permissionResult = null }
+    override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) { context.unregisterReceiver(receiver); subscription.close(); probe.close(); transport.close(); channel.setMethodCallHandler(null); worker.shutdown() }
+}

@@ -1,21 +1,30 @@
-# Consent flow
+# Consent and on-device pairing
 
-Show this plain-language disclosure before starting a session:
+The Flutter UI presents this disclosure before pairing or native session work:
 
-> Ambient creates a separate test display and opens the app you choose on it. Accessibility access lets Ambient read app text and controls, tap controls, and enter text. App screens can contain private information. You stay in control and can stop the session or turn off access at any time. Wireless debugging connects your paired computer to this phone. Only pair a computer you trust.
+> Ambient creates a separate display and opens a bank app. Accessibility can read app controls and enter text. Pairing connects this app to your phone’s adbd. With a configured AI key, your task and normalized bank screen go to that endpoint. PIN/password/OTP and payment confirmation stay with you. You can stop and revoke access at any time.
 
-Require the user to choose **"I consent"** explicitly. MainActivity displays this choice before creating a session. Consent is not preselected and is reset when the session ends. Explain the same disclosure before the instrumentation smoke test; its explicit `consent=I consent` argument is a supervised test gate.
+Consent is explicit: **I consent** or **Cancel**. It is not persisted across process launches;
+Stop, service shutdown, or accessibility revocation resets it.
 
-Guide the user through Settings → About phone → tap the OS/build version until Developer options are enabled. Then open Settings → Additional settings → Developer options → Wireless debugging. Enable it, choose **Pair device with pairing code**, and run `adb pair <phone-ip>:<pairing-port>` on the chosen computer. Enter the pairing code locally. Then run `adb connect <phone-ip>:<debug-port>` using the separate debugging address shown on the phone. Both devices must be on the same trusted network; do not store pairing codes.
+Guide the user to enable Developer options and Wireless debugging, then open **Pair device
+with pairing code**. The user manually enters the phone IP, pairing port, six-digit code and
+separate **IP address & Port** connection port. Pairing uses AdbPairing.pair directly in Dart,
+then AdbConnection with the same encrypted RSA identity. There is no silent scraping, automated
+Developer-options toggle, external-computer instruction, or bundled adb executable.
 
-Guide the user to Android Accessibility settings and explain the Ambient accessibility probe permission before they enable it. Apply the additional [Xiaomi settings](xiaomi-notes.md) when required.
+The pairing code remains in memory only. Android protects the Flutter window against screen
+capture. RSA identity and AI key storage use Android Keystore encryption and are excluded from
+backup. Verbose package output is filtered to retain failure diagnostics and omit packet/key logs.
 
-The app requests Android notification permission and shows a persistent **"Ambient is active"** notification for the active session, with a **Stop Session** action. If notification permission is denied or notifications are disabled, it does not start a session. This is a supervised foreground probe, not a persistent background agent. Run Probe dumps node text to the on-device log and attempts one center tap; review the disclosure before consenting.
+The foreground service requires Accessibility and notifications and shows **Ambient is active**
+with Stop. A verified bridge enables virtual-display agent mode. A disconnected bridge is
+reported explicitly and never represented as connected. Debugging revocation/disconnection,
+Stop or disabling Accessibility cancels work and releases owned displays and the shell session.
 
-**Release Display**, the notification's **Stop Session** action, disabling Ambient accessibility access, or destroying MainActivity cancels the pending probe, releases owned displays and surfaces, and removes the active notification. Another session requires fresh explicit consent. The smoke test also releases its display after completion or failure. Forget the paired computer in Wireless debugging and disable Wireless debugging when finished. Unpairing ADB does not revoke this standalone app's accessibility permission; also stop the session or disable its accessibility service.
+Native PIN/password/OTP, biometric and payment-commit guards operate before execution.
+Handoff requires Continue or Cancel; Continue observes again, never enters credentials.
+If the app is backgrounded, the foreground notification opens the native handoff card.
 
-M4 adds ConsentActivity and PairingActivity with explicit host, pairing port, code, and debug port fields. The disclosure above is shown verbatim. Back declines without starting pairing. There is no Android adb binary in the repo, so Pair/Connect expose the exact computer commands and log **PAIRING_NOT_IMPLEMENTED** / **PAIRING_MODE=EXTERNAL_ADB**. They never report an in-app connection. See [adb binary requirement](adb-binary.md).
-
-AmbientService is a visible specialUse foreground service with an **Ambient is active** notification and **Stop** action. It requires Accessibility and notifications. Without a genuinely connected in-app bridge it warns **main-screen-only** and runs the agent on the primary display. Closing MainActivity does not stop this service; its notification action, Stop Ambient Service, cancelling handoff, or disabling Accessibility does. A real injected bridge disconnect also stops it and releases its display. External-computer ADB revocation is not observable by this app; stop the service or disable Accessibility too.
-
-AI Settings explains that a configured HTTPS endpoint receives the user task and normalized screen. The key is encrypted with Android Keystore and excluded from backups. Empty key selects **PLANNER=STUB**. Sensitive editable field values are redacted. PIN/password/OTP, biometric verification, unidentified text fields, and payment commit controls pause before execution. UserConfirmActivity has Continue and Cancel; Continue only resumes observation after the user completes the step manually. A background handoff is delivered via the foreground notification because Android restricts unsolicited background activity launches.
+See [flutter_adb details](flutter-adb.md) and [Xiaomi notes](xiaomi-notes.md). Phone behavior
+must still be measured; protocol/API failures are reported instead of switching to external ADB.

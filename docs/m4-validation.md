@@ -1,5 +1,8 @@
 # M4 validation
 
+Historical validation of the Kotlin-first M4 commit. The current application is Flutter;
+see the root README and flutter-adb.md for the current architecture and build commands.
+
 Verified with JDK 21, Gradle 8.13, Android SDK 35:
 
 ```text
@@ -21,4 +24,4 @@ No phone was connected and no live LLM key/endpoint was supplied. Foreground-ser
 bank app compatibility, real gesture/handoff behavior and live planner responses therefore need
 device validation. The test suite verifies policy and JSON rejection rules, not bank transactions.
 
-See [required adb binary and packaging](adb-binary.md) and [consent flow](consent-flow.md).
+The binary approach was replaced by flutter_adb; see [current transport](flutter-adb.md).

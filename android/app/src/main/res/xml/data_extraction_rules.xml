@@ -1,0 +1,4 @@
+<data-extraction-rules>
+    <cloud-backup><exclude domain="sharedpref" path="ambient_ai.xml" /><exclude domain="sharedpref" path="ambient_adb_identity.xml" /></cloud-backup>
+    <device-transfer><exclude domain="sharedpref" path="ambient_ai.xml" /><exclude domain="sharedpref" path="ambient_adb_identity.xml" /></device-transfer>
+</data-extraction-rules>

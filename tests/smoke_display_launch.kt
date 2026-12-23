@@ -6,16 +6,16 @@ import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.ambient.android.AmbientAccessibilityService
+import com.ambient.android.AmbientApplication
 import com.ambient.android.display.DisplayAccessibility
 import com.ambient.android.display.DisplayProbe
 import com.ambient.android.display.ProbeResult
 import com.ambient.android.display.VirtualDisplayManager
-import com.ambient.android.shell.ShellSessionManager
+import com.ambient.android.shell.ShellBridge
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertTrue
-import org.junit.Assert.assertFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -35,14 +35,17 @@ class SmokeDisplayLaunch {
         checkNotNull(AmbientAccessibilityService.connected) {
             "Enable AmbientAccessibilityService in Android Accessibility settings first"
         }
-        val shell = ShellSessionManager()
-        assertFalse(shell.hasWorkingAdbBridge())
-        assertFalse(shell.launchOnDisplayViaAdb("com.moniepoint.app", 1))
-        assertFalse(shell.inputTapViaAdb(1, 1, 1))
+        val shell = AtomicReference<ShellBridge>()
+        instrumentation.runOnMainSync {
+            shell.set((instrumentation.targetContext.applicationContext as AmbientApplication).shellBridge())
+        }
+        // Instrumentation can restart the app; report the actual transport state, never infer trust from pairing.
+        Log.i("AmbientProbe", "PROBE_SHELL_CONNECTED=${shell.get().isConnected()}")
         val probe = DisplayProbe(
             VirtualDisplayManager(
                 instrumentation.targetContext,
                 DisplayAccessibility { AmbientAccessibilityService.connected },
+                shell.get(),
             ),
         )
         val completed = CountDownLatch(1)

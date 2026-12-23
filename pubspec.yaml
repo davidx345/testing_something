@@ -1,0 +1,17 @@
+name: ambient_android
+description: Consented on-device ADB pairing and guarded Android display agent.
+publish_to: none
+version: 0.5.0+5
+environment:
+  sdk: '>=3.14.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  flutter_adb: ^1.0.0
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true

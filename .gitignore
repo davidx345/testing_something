@@ -1,4 +1,10 @@
 .gradle/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.cxx/
+android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
 .kotlin/
 **/build/
 local.properties
