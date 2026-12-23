@@ -1,0 +1,221 @@
+package com.ambient.android.service
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.graphics.Rect
+import android.os.Binder
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.util.Log
+import com.ambient.android.AmbientAccessibilityService
+import com.ambient.android.MainActivity
+import com.ambient.android.agent.ActionExecutor
+import com.ambient.android.agent.AgentDevice
+import com.ambient.android.agent.AgentLoop
+import com.ambient.android.agent.Planner
+import com.ambient.android.agent.ScreenReader
+import com.ambient.android.contracts.LaunchResult
+import com.ambient.android.contracts.ScreenBounds
+import com.ambient.android.display.AppLauncher
+import com.ambient.android.display.DisplayAccessibility
+import com.ambient.android.display.ProbeLog
+import com.ambient.android.display.VirtualDisplayManager
+import com.ambient.android.handoff.UserConfirmActivity
+import com.ambient.android.settings.AiSettingsStore
+import com.ambient.android.shell.ShellBridge
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+class AmbientService : Service() {
+    companion object {
+        const val ACTION_START = "com.ambient.android.START_AMBIENT"
+        const val ACTION_STOP = "com.ambient.android.STOP_AMBIENT"
+        const val ACTION_RUN = "com.ambient.android.RUN_AGENT"
+        const val ACTION_RESUME = "com.ambient.android.RESUME_AGENT"
+        const val ACTION_CANCEL = "com.ambient.android.CANCEL_HANDOFF"
+        const val ACTION_HANDOFF = "com.ambient.android.HANDOFF"
+        const val EXTRA_TASK = "task"
+        const val EXTRA_TOKEN = "handoff_token"
+        const val EXTRA_REASON = "handoff_reason"
+        const val EXTRA_PACKAGE = "bank_package"
+        private const val CHANNEL = "ambient_service"
+        private const val NOTIFICATION = 7
+        @Volatile var isRunning = false
+            private set
+    }
+    private val handler = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadScheduledExecutor()
+    private val generation = AtomicInteger()
+    private val accessibility = DisplayAccessibility { AmbientAccessibilityService.connected }
+    private lateinit var displays: VirtualDisplayManager
+    private lateinit var bridge: ShellBridge
+    @Volatile private var loop: AgentLoop? = null
+    @Volatile private var destroyed = false
+    @Volatile private var displayId = 0
+    @Volatile private var bankPackage = ""
+    @Volatile private var hadShell = false
+    private var handoffToken: String? = null
+    private var handoffReason: String? = null
+    private val revocation = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AmbientAccessibilityService.ACTION_ACCESS_REVOKED) {
+                ProbeLog.warn("ACCESSIBILITY_REVOKED; stopping Ambient")
+                stopSession()
+            }
+        }
+    }
+
+    inner class LocalBinder : Binder() {
+        /** Future real transport injection; computer pairing never calls this or marks it connected. */
+        fun attachShellBridge(connected: ShellBridge) {
+            if (!connected.isConnected() || destroyed) return
+            generation.incrementAndGet(); loop?.close()
+            worker.execute {
+                if (destroyed) return@execute
+                displays.close(); bridge.release()
+                bridge = connected; hadShell = true; displayId = 0
+                displays = VirtualDisplayManager(applicationContext, accessibility, bridge)
+                handler.post { if (!destroyed) updateNotification() }
+                ProbeLog.info("SHELL_CONNECTED=true")
+            }
+        }
+    }
+    override fun onBind(intent: Intent?): IBinder = LocalBinder()
+
+    override fun onCreate() {
+        super.onCreate()
+        bridge = ShellBridge(applicationContext)
+        displays = VirtualDisplayManager(applicationContext, accessibility, bridge)
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "Ambient session", NotificationManager.IMPORTANCE_LOW),
+        )
+        registerReceiver(revocation, IntentFilter(AmbientAccessibilityService.ACTION_ACCESS_REVOKED), RECEIVER_NOT_EXPORTED)
+        worker.scheduleWithFixedDelay({
+            if (hadShell && !bridge.isConnected() && !destroyed) handler.post {
+                ProbeLog.warn("SHELL_DISCONNECTED; stopping Ambient")
+                stopSession()
+            }
+        }, 1, 1, TimeUnit.SECONDS)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action ?: ACTION_START
+        if (action == ACTION_STOP) { stopSession(); return START_NOT_STICKY }
+        if ((action == ACTION_RESUME || action == ACTION_CANCEL) && !isRunning) { stopSelf(); return START_NOT_STICKY }
+        if (AmbientAccessibilityService.connected == null || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            ProbeLog.warn("ACCESSIBILITY_AND_NOTIFICATIONS_REQUIRED")
+            stopSelf(); return START_NOT_STICKY
+        }
+        if (!isRunning) {
+            val notification = notification()
+            if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            else startForeground(NOTIFICATION, notification)
+            isRunning = true
+            ProbeLog.info("SERVICE_STARTED MODE=${if (bridge.isConnected()) "VIRTUAL_DISPLAY" else "MAIN_SCREEN_ONLY"}")
+        }
+        when (action) {
+            ACTION_RUN -> {
+                val task = intent?.getStringExtra(EXTRA_TASK).orEmpty().trim()
+                if (task.isEmpty() || task.length > 2000) ProbeLog.warn("AGENT_TASK_INVALID")
+                else worker.execute { startAgent(task) }
+            }
+            ACTION_RESUME, ACTION_CANCEL -> {
+                val token = intent?.getStringExtra(EXTRA_TOKEN)
+                if (token == null || token != handoffToken || loop?.isPaused != true) ProbeLog.warn("STALE_HANDOFF_REJECTED")
+                else if (action == ACTION_CANCEL) { ProbeLog.info("HANDOFF_CANCELLED"); stopSession() }
+                else { handoffToken = null; handoffReason = null; ProbeLog.info("HANDOFF_CONTINUED"); loop?.resume(); updateNotification() }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun startAgent(task: String) {
+        if (destroyed) return
+        val token = generation.incrementAndGet()
+        loop?.close()
+        try {
+            if (bridge.isConnected()) {
+                hadShell = true
+                if (displayId == 0) displayId = displays.createVirtualDisplay(720, 1280, 320).displayId
+            }
+            if (destroyed || token != generation.get()) return
+            val launch = AppLauncher(applicationContext, bridge).launchFirstAvailable(displayId)
+            bankPackage = (launch as? LaunchResult.Success)?.packageName.orEmpty()
+            val reader = ScreenReader { accessibility.readTree(it) }
+            fun active() = !destroyed && token == generation.get()
+            val device = object : AgentDevice {
+                override fun tap(displayId: Int, bounds: ScreenBounds): Boolean = active() && accessibility.tapNode(displayId, Rect(bounds.left, bounds.top, bounds.right, bounds.bottom))
+                override fun type(displayId: Int, viewId: String, text: String): Boolean = active() && accessibility.typeTextInto(displayId, viewId, text)
+                override fun fallbackTap(displayId: Int, bounds: ScreenBounds): Boolean {
+                    if (!active() || !bridge.isConnected()) return false
+                    ProbeLog.warn("ADB_INPUT_FALLBACK")
+                    return bridge.tap((bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2, displayId)
+                }
+            }
+            val planner = Planner(AiSettingsStore(applicationContext).load(), task, ProbeLog::info)
+            val next = AgentLoop(displayId, reader, planner, ActionExecutor(reader, device, ProbeLog::info), AppLauncher.TARGET_PACKAGES.toSet(), ProbeLog::info,
+                { reason -> handler.post { if (active()) handoff(reason) } },
+                { handler.post { if (active()) updateNotification() } })
+            if (!active()) { next.close(); return }
+            loop = next
+            next.start()
+            ProbeLog.info("AGENT_STARTED displayId=$displayId")
+        } catch (exception: Exception) {
+            Log.e("AmbientProbe", "Agent startup failed", exception)
+            ProbeLog.warn("AGENT_START_FAILED ${exception.javaClass.simpleName}")
+        }
+    }
+
+    private fun handoff(reason: String) {
+        handoffToken = UUID.randomUUID().toString()
+        handoffReason = reason.take(512)
+        updateNotification()
+        sendBroadcast(Intent(ACTION_HANDOFF).setPackage(packageName).putExtra(EXTRA_TOKEN, handoffToken)
+            .putExtra(EXTRA_REASON, handoffReason).putExtra(EXTRA_PACKAGE, bankPackage))
+    }
+
+    private fun notification(): Notification {
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val content = if (handoffToken == null) Intent(this, MainActivity::class.java) else
+            Intent(this, UserConfirmActivity::class.java).putExtra(EXTRA_TOKEN, handoffToken)
+                .putExtra(EXTRA_REASON, handoffReason).putExtra(EXTRA_PACKAGE, bankPackage)
+        val stop = PendingIntent.getService(this, 7, Intent(this, AmbientService::class.java).setAction(ACTION_STOP), flags)
+        return Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Ambient is active")
+            .setContentText(handoffReason ?: if (bridge.isConnected()) "Tap to stop" else "Main-screen-only: ADB bridge disconnected. Tap to stop.")
+            .setContentIntent(if (handoffToken == null) stop else PendingIntent.getActivity(this, 8, content, flags)).setOngoing(true)
+            .addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel), "Stop", stop).build())
+            .build()
+    }
+    private fun updateNotification() {
+        if (!destroyed && isRunning && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
+        }
+    }
+    private fun stopSession() { generation.incrementAndGet(); loop?.close(); stopSelf() }
+    override fun onDestroy() {
+        destroyed = true; isRunning = false; generation.incrementAndGet(); loop?.close()
+        unregisterReceiver(revocation)
+        worker.execute {
+            try { displays.close() } catch (exception: RuntimeException) { ProbeLog.error("Display cleanup failed", exception) }
+            finally { try { bridge.release() } catch (exception: Exception) { Log.e("AmbientPair", "Shell cleanup failed", exception) } }
+        }
+        worker.shutdown()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+}

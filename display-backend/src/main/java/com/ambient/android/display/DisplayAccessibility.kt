@@ -28,7 +28,7 @@ class DisplayAccessibility(private val serviceProvider: () -> AccessibilityServi
     }
 
     fun readTree(displayId: Int): AccessibilityNodeInfo? {
-        require(displayId > 0) { "A secondary display ID is required" }
+        require(displayId >= 0) { "A valid display ID is required" }
         val service = serviceProvider() ?: return null
         // service.windows can contain only the default display; query all displays as well.
         val windows = service.windowsOnAllDisplays.get(displayId).orEmpty() + service.windows
@@ -41,7 +41,7 @@ class DisplayAccessibility(private val serviceProvider: () -> AccessibilityServi
     }
 
     fun tapNode(displayId: Int, bounds: Rect): Boolean {
-        require(displayId > 0) { "A secondary display ID is required" }
+        require(displayId >= 0) { "A valid display ID is required" }
         require(!bounds.isEmpty && bounds.left >= 0 && bounds.top >= 0) {
             "Tap bounds must be nonempty and within the display"
         }
@@ -84,10 +84,28 @@ class DisplayAccessibility(private val serviceProvider: () -> AccessibilityServi
     fun typeText(displayId: Int, text: String): Boolean {
         require(text.isNotEmpty()) { "Text must not be empty" }
         val focused = readTree(displayId)?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
-        if (!focused.isEditable) return false
+        if (!focused.isEditable || protected(focused)) return false
         val arguments = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
         return focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+    }
+
+    fun typeTextInto(displayId: Int, viewId: String, text: String): Boolean {
+        require(viewId.isNotBlank() && text.isNotEmpty()) { "A target view ID and text are required" }
+        val node = readTree(displayId)?.findAccessibilityNodeInfosByViewId(viewId)
+            ?.firstOrNull { it.isEditable && it.isEnabled && it.isVisibleToUser } ?: return false
+        if (protected(node)) return false
+        val arguments = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+    }
+
+    private fun protected(node: AccessibilityNodeInfo): Boolean {
+        val inputClass = node.inputType and 15
+        val variation = node.inputType and 4080
+        val label = "${node.text} ${node.contentDescription} ${node.viewIdResourceName}"
+            .replace(Regex("([a-z])([A-Z])"), "$1 $2").replace('_', ' ').replace('-', ' ')
+        return node.isPassword || (inputClass == 1 && variation in setOf(128, 144, 224)) || (inputClass == 2 && variation == 16) ||
+            Regex("\\b(pin|password|passcode|otp|verification code|security code)\\b", RegexOption.IGNORE_CASE).containsMatchIn(label)
     }
 }

@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "AmbientAndroid"
-include(":app", ":contracts", ":display-backend", ":shell-session")
+include(":app", ":contracts", ":display-backend", ":shell-session", ":agent-core")

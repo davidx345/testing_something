@@ -14,10 +14,12 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.ambient.android.contracts.DisplayContract
 import com.ambient.android.contracts.DisplayHandle
 import com.ambient.android.contracts.LaunchResult
+import com.ambient.android.contracts.ShellContract
 
 class VirtualDisplayManager(
     context: Context,
     private val accessibility: DisplayAccessibility,
+    shell: ShellContract? = null,
 ) : DisplayContract, AutoCloseable {
     private class Entry(val display: VirtualDisplay, val reader: ImageReader) {
         @Volatile var screenshotBlack: Boolean? = null
@@ -29,7 +31,7 @@ class VirtualDisplayManager(
     private val manager = requireNotNull(context.getSystemService(DisplayManager::class.java)) {
         "DisplayManager is unavailable"
     }
-    private val launcher = AppLauncher(context.applicationContext)
+    private val launcher = AppLauncher(context.applicationContext, shell)
     private val frameThread = HandlerThread("AmbientFrames").apply { start() }
     private val frameHandler = Handler(frameThread.looper)
     private var closed = false

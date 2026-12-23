@@ -1,21 +1,23 @@
 # Ambient Android
 
-M2+M3: a runnable virtual display probe and consented shell boundary for Android 13+ Xiaomi/HyperOS.
+M4: virtual display probe, foreground agent loop, manual handoff, and explicit external-ADB fallback for Android 13+ Xiaomi/HyperOS.
 Package `com.ambient.android`, minSdk 33, targetSdk 35.
+
+Build/test evidence and known limitations: [M4 validation](docs/m4-validation.md).
 
 See [architecture and implementation status](docs/architecture.md) for the full pairing/display/AI
 vision and the current milestone boundaries; record actual phone results in [bank matrix](tests/bank_matrix.md).
 
-The single **app** module provides MainActivity, explicit consent, an active notification,
-and the accessibility service. **display-backend** owns virtual displays, package launch, gesture
-injection, and the shared callable probe. **shell-session** provides the disconnected M3 shell
-boundary behind **contracts**. **agent-core** remains a future decision layer. No Shizuku, root,
-hidden automation, or automatic pairing is included.
+The single **app** module provides consent, pairing guide, accessibility service, persistent
+foreground service, encrypted AI settings, and manual handoff. **display-backend** owns display
+and probe execution; **shell-session** provides the external guide and injected-transport bridge;
+**agent-core** provides the guarded planner loop. No Shizuku, root, hidden automation, or automatic
+Developer-options toggling is included. An Android adb binary is missing: [exact requirement](docs/adb-binary.md).
 
 Build with Android SDK 35 and JDK 17 or 21:
 
 ```powershell
-.\gradlew.bat assembleDebug :app:assembleDebugAndroidTest :app:lintDebug :display-backend:lintDebug :shell-session:lintDebug
+.\gradlew.bat assembleDebug :app:assembleDebugAndroidTest :agent-core:testDebugUnitTest lint
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
@@ -60,11 +62,27 @@ Gesture targeting uses `GestureDescription.Builder.setDisplayId(displayId)` (API
 API 35 has no `StrokeDescription.Builder`; no primary-display fallback is needed because the
 gesture-level method is available at minSdk 33. The probe does not enter text.
 
-M3 defines `ShellContract` and `ShellSessionManager` with an optional injected bridge. By default,
-`hasWorkingAdbBridge()` returns false, and ADB launch/tap methods return false with
-`ADB bridge not configured`. No local shell command is executed and no bridge is silently created.
-A future M4 bridge must own its transport, pairing, and explicit consent before injection; merely
-running `sh` in the app would not provide an ADB shell. There is no developer-settings automation.
+M4 workflow:
+
+1. **Consent & Pair Wireless Debugging** shows the disclosure and **I consent**. Enter phone host,
+   pairing/debug ports and code. Pair/Connect show exact computer commands, never fake success.
+   Run them on a trusted computer on the same Wi-Fi; the app logs `PAIRING_NOT_IMPLEMENTED` and
+   `SHELL_CONNECTED=false`. Computer pairing does not provide an in-app transport.
+2. **Start Ambient Service** requires Accessibility and notifications. It starts a specialUse
+   foreground service; without a bridge it warns **MAIN_SCREEN_ONLY**. Stop via UI or notification.
+3. **AI Settings** configures HTTPS endpoint, model and Keystore-encrypted key. Empty key selects
+   `PLANNER=STUB`; the stub navigates Transfer when available and otherwise hands off to the user.
+4. Enter a simple task such as `Open Moniepoint and select Transfer`, then **Run Agent Task**.
+   The foreground service opens an available bank on the main screen. Some OEMs can block that
+   activity launch; open the bank manually when prompted. PIN/OTP/password, payment commit and
+   unknown editable fields require user handoff. Complete the step manually in the bank, then
+   Continue from the notification; Cancel stops the session. Continue never enters credentials.
+
+The agent reads a bounded normalized tree, accepts strict action JSON from an OpenAI-compatible
+endpoint, refreshes the target before acting, and stops after 20 steps. A background handoff is
+shown in the foreground notification. No device, real LLM endpoint, or native adb execution has
+been validated during the build. A genuine injected ShellBridge can execute display launches;
+an absent bridge throws/returns failure and cannot run commands.
 
 The instrumentation harness calls the same `DisplayProbe.smokeDisplayLaunch` method as MainActivity:
 

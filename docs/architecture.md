@@ -7,10 +7,10 @@ The first goal is to prove virtual-display launch and accessibility-tree access 
 
 | Layer | Responsibility | Current status |
 | --- | --- | --- |
-| app | Onboarding, explicit consent, visible session, user handoff | MainActivity probe, consent dialog, notification, stop/release action, accessibility service |
-| shell-session | Consented wireless-debugging pairing and ADB display/launch session | M3 disconnected `ShellContract` / `ShellSessionManager` boundary; no pairing or shell execution |
+| app | Onboarding, explicit consent, visible session, user handoff | Probe, external pairing guide, foreground service, encrypted AI settings, and manual handoff |
+| shell-session | Consented wireless-debugging pairing and ADB display/launch session | External guide plus functional injected-transport ShellBridge; Android adb binary missing |
 | display-backend | Virtual display, package launch, accessibility tree and gestures | Functional Android API backend and shared asynchronous probe |
-| agent-core | Normalize tree, plan, execute, pause for user authentication | Contract only; AI loop and handoff policy are not implemented |
+| agent-core | Normalize tree, plan, execute, pause for user authentication | ScreenReader, HTTPS/stub Planner, fresh-screen ActionExecutor, HandoffPolicy and bounded AgentLoop |
 | contracts | Boundaries between layers | Display, agent, and shell interfaces |
 
 ## M2+M3 implementation
@@ -31,18 +31,23 @@ on an ADB bridge. The notification is an Activity-controlled session indicator, 
 service. Release Display, the notification stop action, disabling Accessibility, or destroying
 the Activity ends the probe. Revoking Wireless debugging alone does not yet stop this standalone app.
 
-## Next stages and invariants
+## M4 behavior and remaining boundary
 
-M4 adds the explicit pairing wizard, a consented ADB transport and shell bridge, a foreground
-service, and shell disconnection propagation. The intended shell path handles display creation
-and package launch; agent gestures must stay on the display-scoped Accessibility path because
-HyperOS can drop ADB input on secondary displays. The M3 tap boundary is currently disconnected
-and is not used by the probe.
+M4 adds a foreground service, explicit computer-pairing guide, real injected-transport shell
+commands, encrypted HTTPS planner settings, a deterministic stub, and manual handoff. The required
+Android adb executable is absent; neither native execution nor on-device pairing is claimed.
+See [adb binary requirement](adb-binary.md). Computer pairing leaves the app bridge disconnected.
+Foreground agent mode therefore uses display 0 with a warning. The separate M2 probe still creates
+a virtual display through Android APIs. If a real bridge is supplied, the service owns a virtual
+display, prefers shell launch, and stops on bridge loss. Accessibility is the primary gesture path;
+the agent logs any connected-shell input fallback and never falls back to an unknown display.
 
-Later agent work adds ScreenReader, Planner, ActionExecutor, and HandoffPolicy. PIN, password,
-facial verification, OTP, and payment confirmation must pause and return control to the user.
-The current probe has no AI planner, credential entry, payment flow, web fallback, or automatic pairing.
-Those protections and routes must be implemented before an autonomous agent is enabled.
+AgentLoop reads at most 500 visible nodes, calls a configured HTTPS OpenAI-compatible endpoint
+or logs PLANNER=STUB, accepts one typed JSON action, and rechecks the current app and target before
+execution. It stops after 20 steps. PIN/password/OTP, biometric prompts, unrecognized editable
+fields and payment commit controls require the user. Continue observes again; Cancel stops the
+session. Background handoff uses the foreground notification rather than bypassing Android's
+background activity restrictions. No web fallback or automatic Developer-options toggling is added.
 
 Consent must remain explicit and revocable. The complete shell-backed pipeline must stop when
 Wireless debugging or the paired session is revoked, cancel pending actions, release displays,

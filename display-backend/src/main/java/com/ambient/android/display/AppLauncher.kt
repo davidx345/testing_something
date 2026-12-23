@@ -6,8 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.hardware.display.DisplayManager
 import com.ambient.android.contracts.LaunchResult
+import com.ambient.android.contracts.ShellContract
 
-class AppLauncher(private val context: Context) {
+class AppLauncher(private val context: Context, private val shell: ShellContract? = null) {
     companion object {
         val TARGET_PACKAGES = listOf("com.moniepoint.app", "com.moniepoint.personal", "com.palmpay.app", "com.opay.app")
     }
@@ -25,9 +26,15 @@ class AppLauncher(private val context: Context) {
 
     fun launchOnDisplay(packageName: String, displayId: Int): LaunchResult {
         require(packageName.isNotBlank()) { "Package name must not be blank" }
-        require(displayId > 0) { "A secondary display ID is required" }
+        require(displayId >= 0) { "A valid display ID is required" }
 
         return try {
+            if (shell?.isConnected() == true) {
+                ProbeLog.info("LAUNCH_PATH=SHELL")
+                return if (shell.launchOnDisplay(packageName, displayId)) LaunchResult.Success(packageName, displayId)
+                else failure(packageName, displayId, "Shell launch rejected")
+            }
+            ProbeLog.info("LAUNCH_PATH=ACTIVITY_OPTIONS")
             if (context.getSystemService(DisplayManager::class.java)?.getDisplay(displayId) == null) {
                 return failure(packageName, displayId, "Display is unavailable")
             }

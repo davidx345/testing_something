@@ -1,4 +1,8 @@
 <resources>
+    <string name="ai_unlock_error">Cannot unlock saved settings; enter them again (%1$s).</string>
+    <string name="ai_save_error">Settings not saved: %1$s. Check HTTPS URL and model.</string>
+    <string name="pairing_status_commands">%1$s\n%2$s</string>
+    <string name="pairing_disclosure">Ambient creates a separate test display and opens the app you choose on it. Accessibility access lets Ambient read app text and controls, tap controls, and enter text. App screens can contain private information. You stay in control and can stop the session or turn off access at any time. Wireless debugging connects your paired computer to this phone. Only pair a computer you trust.</string>
     <string name="app_name">Ambient Android</string>
     <string name="accessibility_service_name">AmbientAccessibilityService</string>
     <string name="accessibility_description">Ambient can read app text and controls and dispatch taps on the virtual test display. Enable only for a test you consent to. Disable this service to stop the session.</string>

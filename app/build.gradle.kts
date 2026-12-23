@@ -11,8 +11,8 @@ android {
         applicationId = "com.ambient.android"
         minSdk = 33
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 4
+        versionName = "0.4.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -30,6 +30,7 @@ android {
 dependencies {
     implementation(project(":display-backend"))
     implementation(project(":shell-session"))
+    implementation(project(":agent-core"))
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
