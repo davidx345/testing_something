@@ -5,9 +5,17 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.ambient.android.AmbientAccessibilityService
 import com.ambient.android.display.DisplayAccessibility
+import com.ambient.android.display.DisplayProbe
+import com.ambient.android.display.ProbeResult
 import com.ambient.android.display.VirtualDisplayManager
+import com.ambient.android.shell.ShellSessionManager
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -15,50 +23,43 @@ import org.junit.runner.RunWith
 class SmokeDisplayLaunch {
     @Test
     fun smokeDisplayLaunch() {
-        val arguments = InstrumentationRegistry.getArguments()
-        check(arguments.getString("consent") == "I consent") {
+        check(InstrumentationRegistry.getArguments().getString("consent") == "I consent") {
             "Read docs/consent-flow.md and explicitly pass consent=I consent before testing"
-        }
-        val packageName = arguments.getString("packageName") ?: "com.moniepoint.app"
-        require(packageName in setOf("com.moniepoint.app", "com.palmpay.app", "com.opay.app")) {
-            "Choose one of the three documented test packages"
         }
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
         val connectionDeadline = SystemClock.elapsedRealtime() + 5_000
-        while (DisplayAccessibility.connected == null && SystemClock.elapsedRealtime() < connectionDeadline) {
+        while (AmbientAccessibilityService.connected == null && SystemClock.elapsedRealtime() < connectionDeadline) {
             SystemClock.sleep(100)
         }
-        val service = checkNotNull(DisplayAccessibility.connected) {
-            "Enable Ambient accessibility probe in Android Accessibility settings first"
+        checkNotNull(AmbientAccessibilityService.connected) {
+            "Enable AmbientAccessibilityService in Android Accessibility settings first"
         }
-        val context = instrumentation.targetContext
-        val backend = VirtualDisplayManager(context, service)
-        val display = backend.createVirtualDisplay(360, 640, 160)
-
+        val shell = ShellSessionManager()
+        assertFalse(shell.hasWorkingAdbBridge())
+        assertFalse(shell.launchOnDisplayViaAdb("com.moniepoint.app", 1))
+        assertFalse(shell.inputTapViaAdb(1, 1, 1))
+        val probe = DisplayProbe(
+            VirtualDisplayManager(
+                instrumentation.targetContext,
+                DisplayAccessibility { AmbientAccessibilityService.connected },
+            ),
+        )
+        val completed = CountDownLatch(1)
+        val result = AtomicReference<ProbeResult>()
         try {
-            check(DisplayAccessibility.connected === service) { "Accessibility access was revoked" }
-            val launch = backend.launchOnDisplay(packageName, display.displayId)
-            Log.i("AmbientSmoke", "OPENED=${launch.opened} displayId=${display.displayId} reason=${launch.reason}")
-            assertTrue(launch.reason ?: "Launch request was rejected", launch.opened)
-
-            var treeReadable = false
-            var screenshotBlack: Boolean? = null
-            val deadline = SystemClock.elapsedRealtime() + 5_000
-            // Instrumentation worker only; never wait on the app's main thread.
-            do {
-                check(DisplayAccessibility.connected === service) { "Accessibility access was revoked" }
-                treeReadable = backend.readTree(display.displayId).any { it.packageName?.toString() == packageName }
-                backend.isScreenshotBlack(display.displayId)?.let { screenshotBlack = it }
-                if (treeReadable && screenshotBlack == false) break
-                SystemClock.sleep(100)
-            } while (SystemClock.elapsedRealtime() < deadline)
-
-            Log.i("AmbientSmoke", "SCREENSHOT_BLACK=${screenshotBlack ?: "UNKNOWN_NO_FRAME"}")
-            Log.i("AmbientSmoke", "TREE_READABLE=$treeReadable")
-            assertTrue("No target-app accessibility root on the virtual display", treeReadable)
+            probe.smokeDisplayLaunch {
+                result.set(it)
+                Log.i("AmbientProbe", "LAUNCHED_PACKAGE=${it.packageName ?: "NONE"}")
+                completed.countDown()
+            }
+            // Only the instrumentation worker waits; the app and its three-second delay remain asynchronous.
+            assertTrue("Probe did not complete within 15 seconds", completed.await(15, TimeUnit.SECONDS))
+            val observed = checkNotNull(result.get()) { "Probe returned no result" }
+            assertTrue(observed.error ?: "No installed target accepted the launch", observed.opened)
+            assertTrue("No target-app accessibility tree on the virtual display", observed.nodes > 0)
         } finally {
-            backend.releaseDisplay(display.displayId)
+            probe.close()
         }
     }
 }

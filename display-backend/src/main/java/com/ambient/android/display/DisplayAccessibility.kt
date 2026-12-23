@@ -2,45 +2,42 @@ package com.ambient.android.display
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
-import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Bundle
-import android.view.accessibility.AccessibilityEvent
+import android.os.Handler
+import android.os.Looper
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 
-/** M1 stub: exposes window roots and basic input; agent tree traversal comes later. */
-class DisplayAccessibility : AccessibilityService() {
+class DisplayAccessibility(private val serviceProvider: () -> AccessibilityService?) {
     companion object {
-        @Volatile
-        var connected: DisplayAccessibility? = null
-            private set
+        fun countNodes(root: AccessibilityNodeInfo?): Int {
+            val visited = HashSet<AccessibilityNodeInfo>()
+            fun count(node: AccessibilityNodeInfo?, depth: Int): Int {
+                if (node == null || depth > 128 || visited.size >= 10_000 || !visited.add(node)) return 0
+                var total = 1
+                for (index in 0 until node.childCount.coerceAtMost(10_000)) {
+                    if (visited.size >= 10_000) break
+                    total += count(node.getChild(index), depth + 1)
+                }
+                return total
+            }
+            return count(root, 0)
+        }
     }
 
-    override fun onServiceConnected() {
-        super.onServiceConnected()
-        connected = this
-    }
-
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
-
-    override fun onInterrupt() = Unit
-
-    override fun onUnbind(intent: Intent?): Boolean {
-        if (connected === this) connected = null
-        return super.onUnbind(intent)
-    }
-
-    override fun onDestroy() {
-        if (connected === this) connected = null
-        super.onDestroy()
-    }
-
-    fun readTree(displayId: Int): List<AccessibilityNodeInfo> {
+    fun readTree(displayId: Int): AccessibilityNodeInfo? {
         require(displayId > 0) { "A secondary display ID is required" }
-        return windowsOnAllDisplays.get(displayId).orEmpty()
-            .filter { it.displayId == displayId }
-            .mapNotNull { it.root }
+        val service = serviceProvider() ?: return null
+        // service.windows can contain only the default display; query all displays as well.
+        val windows = service.windowsOnAllDisplays.get(displayId).orEmpty() + service.windows
+        val root = windows.asSequence()
+            .filter { it.displayId == displayId && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .firstNotNullOfOrNull { it.root }
+        // A window ID is not a display ID. At minSdk 33 we can verify the actual display even
+        // for the active-root fallback, preventing accidental reads from the primary screen.
+        return root ?: service.rootInActiveWindow?.takeIf { it.window?.displayId == displayId }
     }
 
     fun tapNode(displayId: Int, bounds: Rect): Boolean {
@@ -48,20 +45,45 @@ class DisplayAccessibility : AccessibilityService() {
         require(!bounds.isEmpty && bounds.left >= 0 && bounds.top >= 0) {
             "Tap bounds must be nonempty and within the display"
         }
+        val service = serviceProvider() ?: return false
         val path = Path().apply { moveTo(bounds.exactCenterX(), bounds.exactCenterY()) }
+        // HyperOS drops ADB input injection on secondary displays; accessibility is the intended path.
+        // API 35 has no StrokeDescription.Builder. Display targeting belongs to GestureDescription.Builder
+        // (API 30+), so no fallback to an unintended primary-display tap is necessary.
+        ProbeLog.info("StrokeDescription.Builder.setDisplayId not available; using GestureDescription.Builder.setDisplayId displayId=$displayId")
         val gesture = GestureDescription.Builder()
             .setDisplayId(displayId)
             .addStroke(GestureDescription.StrokeDescription(path, 0, 50))
             .build()
-        return dispatchGesture(gesture, null, null)
+        return service.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                ProbeLog.info("GESTURE_COMPLETED displayId=$displayId")
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                ProbeLog.warn("GESTURE_CANCELLED displayId=$displayId")
+            }
+        }, Handler(Looper.getMainLooper()))
     }
 
-    /** Uses the focused editable node on this display; never falls back to another display. */
+    fun dumpTree(node: AccessibilityNodeInfo?, depth: Int = 0) {
+        require(depth >= 0) { "Tree depth must not be negative" }
+        val visited = HashSet<AccessibilityNodeInfo>()
+        fun dump(current: AccessibilityNodeInfo?, level: Int) {
+            if (current == null || level > 32 || visited.size >= 1_000 || !visited.add(current)) return
+            val bounds = Rect().also { current.getBoundsInScreen(it) }
+            fun text(value: CharSequence?): String = value?.toString()?.replace("\n", "\\n")?.take(512).orEmpty()
+            ProbeLog.info("NODE depth=$level class=${current.className} text=${text(current.text)} contentDescription=${text(current.contentDescription)} viewId=${current.viewIdResourceName} bounds=$bounds")
+            for (index in 0 until current.childCount.coerceAtMost(1_000)) {
+                if (visited.size >= 1_000) break
+                dump(current.getChild(index), level + 1)
+            }
+        }
+        dump(node, depth)
+    }
+
     fun typeText(displayId: Int, text: String): Boolean {
         require(text.isNotEmpty()) { "Text must not be empty" }
-        val focused = readTree(displayId)
-            .firstNotNullOfOrNull { it.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }
-            ?: return false
+        val focused = readTree(displayId)?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
         if (!focused.isEditable) return false
         val arguments = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)

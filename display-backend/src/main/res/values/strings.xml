@@ -1,3 +1,0 @@
-<resources>
-    <string name="ambient_accessibility_description">Ambient can read app text and controls, tap controls, and enter text on the test display. Enable only for a test you explicitly consent to. Turn off this service to revoke access.</string>
-</resources>
