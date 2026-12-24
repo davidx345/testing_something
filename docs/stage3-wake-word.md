@@ -125,6 +125,39 @@ All Stage 1 and Stage 2 methods are unchanged.
 | Trigger routing, status, cancel, mic gating | `test/trigger_coordinator_test.dart` | 22 |
 | Mic permission ordering and mode switching | `test/trigger_controller_test.dart` | 7 |
 
+## AI settings: API key only
+
+The user supplies **one** thing: an OpenAI API key. The endpoint and model are app
+constants in `AiSettingsStore` so the settings screen and the plan loop can never
+disagree:
+
+| Constant | Value |
+| --- | --- |
+| `AiSettingsStore.ENDPOINT` | `https://api.openai.com/v1` |
+| `AiSettingsStore.MODEL` | `gpt-6.1-terra` |
+
+An **empty key keeps `PLANNER=STUB`** (offline, no network call). Saving a key
+switches to `PLANNER=LIVE`. There is no Base URL field and no Model field.
+
+`saveKey()` also **deletes** any legacy `endpoint`/`model` preferences, so an
+upgraded install cannot keep using an endpoint saved by an older build.
+
+### Why `gpt-6.1-terra` and not `gpt-4o-mini`
+
+Verified against the OpenAI model documentation:
+
+| Model | Status |
+| --- | --- |
+| `gpt-4o-mini` | **Deprecated** |
+| `gpt-4.1-mini` (previous hardcoded default) | **Deprecated** |
+| `gpt-5-mini` | **Shut down** |
+| `gpt-6.1-terra` | **Latest, active** — Chat Completions + structured outputs supported |
+
+`Planner.kt` calls `/chat/completions` and parses strict JSON, and
+`gpt-6.1-terra` supports both, so it is a drop-in replacement. Pinning a
+deprecated model as an app default is a latent breakage, which is why the
+current model was chosen instead.
+
 ## Untested hardware assumptions
 
 No Xiaomi/HyperOS device was available in this environment. Specifically

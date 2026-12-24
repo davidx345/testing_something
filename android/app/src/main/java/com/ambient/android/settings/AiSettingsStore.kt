@@ -6,7 +6,6 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.ambient.android.agent.PlannerConfig
 import java.io.IOException
-import java.net.URI
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -14,7 +13,26 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 class AiSettingsStore(context: Context) {
-    companion object { private val KEY_LOCK = Any() }
+    companion object {
+        private val KEY_LOCK = Any()
+
+        /**
+         * The only endpoint and model the app uses. The user supplies nothing but an API key.
+         *
+         * Kept here (not in the UI) so the plan loop and the settings screen can never
+         * disagree, and so a stale value saved by an older build cannot survive.
+         */
+        const val ENDPOINT = "https://api.openai.com/v1"
+
+        /**
+         * Verified against the OpenAI model docs: `gpt-4o-mini` and `gpt-4.1-mini` are both
+         * marked Deprecated, and `gpt-5-mini` is Shut down. `gpt-6.1-terra` is the current
+         * latest model and supports Chat Completions + structured outputs, which is what
+         * Planner.kt relies on.
+         */
+        const val MODEL = "gpt-6.1-terra"
+    }
+
     private val prefs = context.getSharedPreferences("ambient_ai", Context.MODE_PRIVATE)
     fun load(): PlannerConfig {
         val encoded = prefs.getString("encrypted_key", null)
@@ -23,22 +41,22 @@ class AiSettingsStore(context: Context) {
             cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, Base64.decode(prefs.getString("iv", ""), Base64.NO_WRAP)))
             String(cipher.doFinal(Base64.decode(encoded, Base64.NO_WRAP)), Charsets.UTF_8)
         }
-        return PlannerConfig(prefs.getString("endpoint", "https://api.openai.com/v1")!!,
-            prefs.getString("model", "gpt-4.1-mini")!!, key)
+        // Endpoint and model are always the constants: any value saved by an older build is ignored.
+        return PlannerConfig(ENDPOINT, MODEL, key)
     }
-    fun save(endpoint: String, model: String, apiKey: String) {
-        val uri = URI(endpoint)
-        require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null && uri.query == null && uri.fragment == null && endpoint.length <= 512) {
-            "Enter an HTTPS endpoint without credentials or query parameters"
-        }
-        require(model.isNotBlank() && model.length <= 128 && apiKey.length <= 4096) { "Invalid model or API key" }
-        val editor = prefs.edit().putString("endpoint", endpoint.trimEnd('/')).putString("model", model)
+
+    /** Saves only the key. The endpoint and model are fixed by the app. */
+    fun saveKey(apiKey: String) {
+        require(apiKey.length <= 4096) { "API key is too long" }
+        val editor = prefs.edit()
         if (apiKey.isEmpty()) editor.remove("encrypted_key").remove("iv") else {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, secretKey())
             editor.putString("encrypted_key", Base64.encodeToString(cipher.doFinal(apiKey.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP))
                 .putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
         }
+        // Drop legacy fields so an upgraded install cannot keep using an old endpoint/model.
+        editor.remove("endpoint").remove("model")
         if (!editor.commit()) throw IOException("Unable to save AI settings")
     }
     private fun secretKey(): SecretKey = synchronized(KEY_LOCK) {

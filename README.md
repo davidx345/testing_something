@@ -86,10 +86,12 @@ task from Agent; native display/launch/agent requests delegate shell execution t
 a connection the native service explicitly reports main-screen-only mode. No external fallback
 is attempted. Stop, accessibility revocation, or ADB disconnection releases the active pipeline.
 
-AI Settings stores the endpoint/model/key through the native encrypted store. An empty key
-keeps `PLANNER=STUB`. PIN/password/OTP, biometric prompts, unidentified inputs and payment
-commit controls pause for the user. Open the bank, complete the step manually, and Continue
-only to observe again. Background handoff uses the native foreground notification.
+AI Settings stores only an OpenAI API key, encrypted through the native store. The endpoint
+(`https://api.openai.com/v1`) and model (`gpt-6.1-terra`) are app constants, so there is no
+Base URL or Model field. An empty key keeps `PLANNER=STUB`. PIN/password/OTP, biometric prompts,
+unidentified inputs and payment commit controls pause for the user. Open the bank, complete the
+step manually, and Continue only to observe again. Background handoff uses the native foreground
+notification.
 
 No actual Xiaomi self-pairing or live LLM endpoint was available during development; a build
 does not prove phone compatibility. Record hardware results in [bank matrix](tests/bank_matrix.md).

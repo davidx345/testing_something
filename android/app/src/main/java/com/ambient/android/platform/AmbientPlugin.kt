@@ -198,7 +198,8 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
                     mapOf("allowed" to (reason == null && target != null), "reason" to reason, "focused" to focused)
                 } }
                 "ai.read" -> async(result) { val cfg = AiSettingsStore(context).load(); mapOf("endpoint" to cfg.endpoint, "model" to cfg.model, "key" to cfg.apiKey) }
-                "ai.save" -> { val endpoint = requireNotNull(call.argument<String>("endpoint")); val model = requireNotNull(call.argument<String>("model")); val key = requireNotNull(call.argument<String>("key")); async(result) { AiSettingsStore(context).save(endpoint, model, key); null } }
+                // Only the key is user-supplied. Endpoint and model are app constants.
+                "ai.save" -> { val key = requireNotNull(call.argument<String>("key")); async(result) { AiSettingsStore(context).saveKey(key); null } }
                 "service.start", "agent.run" -> {
                     check(AmbientAccessibilityService.connected != null) { "Enable AmbientAccessibilityService first" }
                     check(context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED && context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) { "Allow Ambient notifications first" }

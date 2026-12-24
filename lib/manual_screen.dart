@@ -35,8 +35,9 @@ class _ManualScreenState extends State<ManualScreen>
   final code = TextEditingController();
   final connectPort = TextEditingController();
   final task = TextEditingController();
-  final endpoint = TextEditingController(text: 'https://api.openai.com/v1');
-  final model = TextEditingController(text: 'gpt-4.1-mini');
+
+  /// The only AI setting the user supplies. Endpoint and model are fixed in
+  /// Kotlin (AiSettingsStore.ENDPOINT / MODEL).
   final key = TextEditingController();
   final lines = <String>[];
   bool busy = false;
@@ -334,28 +335,39 @@ class _ManualScreenState extends State<ManualScreen>
                 ]),
                 page([
                   const Text(
-                    'Empty key selects PLANNER=STUB. A configured HTTPS endpoint receives the task and normalized screen. Keys are encrypted with Android Keystore.',
+                    'Paste your OpenAI API key. Leave it empty to use the offline '
+                    'step-by-step planner (PLANNER=STUB), which walks the bank '
+                    'screen with no network call.\n\n'
+                    'The endpoint and model are fixed by the app, so there is '
+                    'nothing else to configure. The key is encrypted with the '
+                    'Android Keystore and never leaves the phone except to OpenAI.',
                   ),
-                  field(endpoint, 'OpenAI-compatible base URL'),
-                  field(model, 'Model'),
-                  field(key, 'API key — empty = stub', secret: true),
-                  button('Load AI settings', () async {
+                  const SizedBox(height: 8),
+                  field(
+                    key,
+                    'OpenAI API key — empty = offline stub',
+                    secret: true,
+                  ),
+                  button('Load saved key', () async {
                     final cfg = await platform.call<Map<dynamic, dynamic>>(
                       'ai.read',
                     );
-                    endpoint.text = cfg!['endpoint'] as String;
-                    model.text = cfg['model'] as String;
-                    key.text = cfg['key'] as String;
-                  }),
-                  button('Save AI settings', () async {
-                    await platform.call<void>('ai.save', {
-                      'endpoint': endpoint.text.trim(),
-                      'model': model.text.trim(),
-                      'key': key.text,
-                    });
+                    key.text = (cfg?['key'] as String?) ?? '';
                     append(
-                      key.text.isEmpty ? 'PLANNER=STUB' : 'AI_SETTINGS_SAVED',
+                      key.text.isEmpty
+                          ? 'PLANNER=STUB (no key saved)'
+                          : 'PLANNER=LIVE (key loaded)',
                     );
+                  }),
+                  button('Save API key', () async {
+                    // Only the key is sent: the endpoint and model are app constants.
+                    await platform.call<void>('ai.save', {'key': key.text});
+                    append(key.text.isEmpty ? 'PLANNER=STUB' : 'PLANNER=LIVE');
+                  }),
+                  button('Clear API key (back to stub)', () async {
+                    key.clear();
+                    await platform.call<void>('ai.save', {'key': ''});
+                    append('PLANNER=STUB');
                   }),
                 ]),
               ],
@@ -380,16 +392,7 @@ class _ManualScreenState extends State<ManualScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     events?.cancel();
-    for (final controller in [
-      host,
-      pairPort,
-      code,
-      connectPort,
-      task,
-      endpoint,
-      model,
-      key,
-    ]) {
+    for (final controller in [host, pairPort, code, connectPort, task, key]) {
       controller.dispose();
     }
     super.dispose();
