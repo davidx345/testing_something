@@ -43,6 +43,15 @@ adb install -r ambient-stage3-keyonly.apk
 Android will warn about installing an unknown app — that is expected for a
 development build. Allow it for your file manager / browser.
 
+### Before you start
+
+- [ ] An Android 13+ phone, **unlocked** during the test
+- [ ] One of these installed: **Moniepoint**, **PalmPay**, or **OPay**
+- [ ] *(Optional)* An **OpenAI API key** — see **A5**. Without it the app still
+      runs, but it cannot complete a task by itself.
+
+Total time: about 15 minutes.
+
 ---
 
 # PART A — First-run setup
@@ -86,6 +95,41 @@ Then tap **"Pair & connect on this phone"** → **I consent**.
 ### A4. Turn on Accessibility
 
 **Settings → Accessibility → Ambient** → turn **ON** → **Allow**.
+
+### A5. Add your OpenAI API key (optional, but recommended)
+
+Without a key the app still runs, but it uses an **offline "stub" planner** that
+cannot actually complete a task. With a key it plans properly with AI.
+
+**To skip it:** do nothing. Everything in Part B and Part C still works. Just
+expect tasks to stop and ask you to do each step yourself.
+
+**To add it:**
+
+1. In Ambient tap **"Manual setup (advanced)"**
+2. Open the **AI Settings** tab
+3. Paste your key into **"OpenAI API key — empty = offline stub"**
+4. Tap **Save API key**
+5. The log should show **`PLANNER=LIVE`** (it shows `PLANNER=STUB` if the key is empty)
+
+You do **not** enter a base URL or a model — those are fixed inside the app.
+Get a key from <https://platform.openai.com/api-keys> if you don't have one.
+
+> **This costs money.** Each task sends your task text and a description of the
+> bank screen to OpenAI. Use a key you are comfortable testing with, and set a
+> low spend limit. The key is stored encrypted on the phone and is only ever sent
+> to OpenAI.
+
+**What differs, in practice:**
+
+| | No key (`PLANNER=STUB`) | With key (`PLANNER=LIVE`) |
+| --- | --- | --- |
+| Part B (Probe) | ✅ works fully | ✅ works fully |
+| Part C (wake word) | ✅ works fully | ✅ works fully |
+| `Heard: …` appears | ✅ yes | ✅ yes |
+| Bank task actually progresses | ⚠️ only if it sees a **"Transfer"** button — otherwise it pauses for you | ✅ AI decides each step |
+
+**Tell me which you used** in your report — it changes how I read the results.
 
 ---
 
@@ -154,6 +198,9 @@ first task without you pressing anything again.
 | `SHELL_CONNECTED=false` | Re-do A3; use Manual setup. This must be `true` for tasks to run |
 | Probe shows `NODES=0` | The bank app is hiding its screen — report it, it is a real finding |
 | Bank app never opens | Report which bank you tried; try one of the other two |
+| Task stops and asks me to do the step | That is the **stub planner** (no API key). Add one in **A5** for automatic planning |
+| Log shows `LLM HTTP 401` | The API key is wrong or has no credit — re-check it in **A5** |
+| Log shows `PLANNER=STUB` after saving a key | The key did not save; tap **Save API key** again and confirm the log changes to `PLANNER=LIVE` |
 
 ---
 
@@ -164,6 +211,8 @@ Please copy-paste this and fill it in:
 ```text
 Phone model + Android/HyperOS version:
 Did you complete A1 (battery + autostart + lock)? yes / no
+Did you add an API key (A5)? yes / no / skipped
+  If yes, did the log say PLANNER=LIVE or PLANNER=STUB?
 
 --- Pairing ---
 SHELL_CONNECTED = true / false
@@ -200,9 +249,10 @@ Known-unverified on hardware:
 - Whether the **bank app renders on the virtual display** at all. `NODES=0` or
   `SCREENSHOT_BLACK=true` is the signal that this is the next real blocker.
 - Wake-word accuracy for the phrase "Ambient" with a Nigerian English accent.
-- Live LLM planning: **no API key is configured in this build**, so
-  `PLANNER=STUB` runs. The stub only recognises a "Transfer" button and otherwise
-  pauses for manual input. **Part B and Part C are still fully valid tests** —
-  they exercise the display, accessibility and wake-word layers, which is what
-  this round is for. Set a key in **AI Settings** only if you want to watch live
-  planning.
+- Live LLM planning: the APK ships with **no key**, so `PLANNER=STUB` runs unless
+  the tester adds one in **A5**. Parts B and C are valid either way — they
+  exercise the display, accessibility and wake-word layers, which is what this
+  round is for. If a key **was** added, the live path is exercised for the first
+  time here: watch for `PLANNER=LIVE` in the log and any `LLM HTTP …` error.
+- Model default is `gpt-6.1-terra` (see `docs/stage3-wake-word.md` for why it is
+  not `gpt-4o-mini`). No request has been made against it from this app yet.
