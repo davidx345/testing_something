@@ -33,8 +33,18 @@ class TriggerController {
   /// Kotlin accepts only `"tile"` or `"wake"`. Selecting anything other than
   /// the wake word also stops listening first, so there is no path where the
   /// microphone keeps running for an inactive mode.
+  /// Persists the selected mode through `trigger.setMode`.
+  ///
+  /// Kotlin accepts only `"tile"` or `"wake"`. Selecting anything other than the
+  /// wake word ALSO stops the microphone first: clearing only the local flag
+  /// would leave the native recognizer running for an inactive mode, which is a
+  /// real privacy defect, not just a cosmetic one.
   Future<void> selectMode(TriggerMode mode) async {
     if (mode == config.mode) return;
+    if (mode != TriggerMode.wakeWord && config.listening) {
+      calls.add(const DeviceCall('wake.stop'));
+      await device.stopWakeWord();
+    }
     calls.add(DeviceCall('trigger.setMode', {'mode': mode.setModeArg}));
     await device.saveTriggerMode(mode);
     config = config.copyWith(
@@ -45,12 +55,22 @@ class TriggerController {
 
   /// Explicit user action only. Never called from [load] or from any timer.
   ///
-  /// Kotlin's `wake.start` itself requires the accessibility service, the
-  /// notification permission and RECORD_AUDIO, and throws with a clear message
-  /// otherwise. That error is surfaced rather than swallowed, and listening is
-  /// only mirrored locally once the native call actually succeeded.
+  /// Order matters: RECORD_AUDIO is requested first, so a fresh install shows
+  /// the system dialog instead of failing inside `wake.start`. Kotlin's
+  /// `wake.start` additionally requires the accessibility service and the
+  /// notification permission, and throws with a clear message otherwise. That
+  /// error is surfaced rather than swallowed, and listening is only mirrored
+  /// locally once the native call actually succeeded.
   Future<void> startListening() async {
     if (config.listening) return;
+    calls.add(const DeviceCall('permissions.audio'));
+    final granted = await device.requestAudioPermission();
+    if (!granted) {
+      throw StateError(
+        'Microphone permission was not granted, so Ambient cannot listen for '
+        'the wake word. Grant it in Android Settings and try again.',
+      );
+    }
     calls.add(
       DeviceCall('trigger.setMode', {'mode': TriggerMode.wakeWord.setModeArg}),
     );

@@ -9,6 +9,16 @@ user does not type an IP, a port, or the six-digit code. The Stage 1 manual UI i
 under "Manual setup (advanced)" and is the automatic fallback.
 See [Stage 2 details and hardware caveats](docs/stage2-autopair.md).
 
+**Stage 3** makes the wake word a continuous re-arming listener wired to the planner: a tile
+tap, the notification action, or "Ambient, …" all produce one task, the UI shows what was
+heard and how it ended, and saying "stop"/"cancel" barges in and cancels the run. Caveats —
+especially HyperOS background-microphone behaviour — are in
+[Stage 3 details](docs/stage3-wake-word.md).
+
+> Stage 3 is **not** an always-on hotword. It is a re-arming `SpeechRecognizer` that runs only
+> while the foreground service runs and the user started it. No Porcupine/Vosk dependency was
+> added, and the UI never claims otherwise.
+
 ```text
 pubspec.yaml / pubspec.lock
 lib/
@@ -19,6 +29,8 @@ lib/
   manual_screen.dart        preserved Stage 1 UI (Pairing/Probe/Agent/AI tabs)
   trigger.dart              trigger mode model and controller
   trigger_screen.dart       Quick Settings tile vs wake-word settings
+  trigger_coordinator.dart  routes native trigger events into the planner
+  task_run.dart             per-task "Heard: …" state and outcome
   device_controller.dart    injectable platform interface (testable, no device needed)
   adb_identity.dart         persistent AdbCrypto identity
   pairing_runner.dart       cancellable AdbPairing.pair worker
@@ -29,7 +41,8 @@ android/
   app/                      Flutter Android host and Kotlin platform plugin
     .../platform/           AmbientPlugin, DartAdbTransport, encrypted identity store
     .../pairing/            PairingScreenParser, AutoPairCoordinator
-    .../trigger/            Quick Settings tile, trigger activity, wake word
+    .../trigger/            Quick Settings tile, trigger activity, wake word,
+                            WakeWordPolicy (pure re-arm/back-off), WakeWordController
     .../service/            persistent AmbientService
     .../handoff/            background notification handoff Activity
   settings.gradle.kts       includes the native libraries below

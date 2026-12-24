@@ -41,6 +41,9 @@ import java.util.concurrent.Executors
 
 private const val PREFS = "ambient_prefs"
 private const val KEY_TRIGGER_MODE = "trigger_mode"
+/** Distinct request codes: the permission result handler must know which grant it is answering. */
+private const val REQUEST_NOTIFICATIONS = 7714
+private const val REQUEST_AUDIO = 7715
 
 class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermissionsResultListener, EventChannel.StreamHandler {
     private lateinit var context: Context
@@ -75,6 +78,14 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AmbientService.ACTION_HANDOFF) emit(mapOf("type" to "handoff", "token" to intent.getStringExtra(AmbientService.EXTRA_TOKEN),
                 "reason" to intent.getStringExtra(AmbientService.EXTRA_REASON), "package" to intent.getStringExtra(AmbientService.EXTRA_PACKAGE)))
+            // A tile tap, the notification action, or the wake word produced a task.
+            else if (intent?.action == AmbientService.ACTION_TRIGGER) {
+                val task = intent.getStringExtra(AmbientService.EXTRA_TASK).orEmpty()
+                val source = intent.getStringExtra(AmbientService.EXTRA_SOURCE).orEmpty()
+                emit(mapOf("type" to "trigger", "task" to task, "source" to source))
+            }
+            // A voice barge-in ("stop"/"cancel") stopped the running task.
+            else if (intent?.action == AmbientService.ACTION_TRIGGER_CANCELLED) emit(mapOf("type" to "triggerCancelled"))
             else if (intent?.action == AmbientAccessibilityService.ACTION_ACCESS_REVOKED) {
                 probeResult?.error("ACCESSIBILITY_REVOKED", "Accessibility access revoked", null); probeResult = null
                 probe.stop(); transport.close(); ProbeLog.warn("ACCESSIBILITY_REVOKED")
@@ -92,7 +103,11 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
         EventChannel(binding.binaryMessenger, "ambient/autopair").setStreamHandler(autoPairHandler)
         autoPair = AutoPairCoordinator(context).apply { setListener(::emitAutoPair) }
         channel.setMethodCallHandler(::handle)
-        context.registerReceiver(receiver, IntentFilter(AmbientService.ACTION_HANDOFF).apply { addAction(AmbientAccessibilityService.ACTION_ACCESS_REVOKED) }, Context.RECEIVER_NOT_EXPORTED)
+        context.registerReceiver(receiver, IntentFilter(AmbientService.ACTION_HANDOFF).apply {
+            addAction(AmbientAccessibilityService.ACTION_ACCESS_REVOKED)
+            addAction(AmbientService.ACTION_TRIGGER)
+            addAction(AmbientService.ACTION_TRIGGER_CANCELLED)
+        }, Context.RECEIVER_NOT_EXPORTED)
     }
     private fun emit(event: Map<String, Any?>) { main.post { sink?.success(event) } }
     override fun onListen(arguments: Any?, events: EventChannel.EventSink) { sink = events }
@@ -133,13 +148,31 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
                 }
                 "accessibility.open" -> { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); result.success(null) }
                 "developer.open" -> { context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); result.success(null) }
+                /**
+                 * Runtime RECORD_AUDIO request. Without this the wake-word toggle would fail
+                 * silently on a fresh install, so Dart asks first and shows a real dialog.
+                 */
+                "permissions.audio" -> {
+                    if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) result.success(true)
+                    else {
+                        check(permissionResult == null) { "Permission request already pending" }
+                        val host = checkNotNull(activity) { "Foreground Flutter Activity required" }
+                        permissionResult = result
+                        host.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO)
+                    }
+                }
+                /** Stops the running task without ending the session. */
+                "agent.cancelTask" -> {
+                    if (AmbientService.isRunning) context.startService(Intent(context, AmbientService::class.java).setAction(AmbientService.ACTION_CANCEL_TASK))
+                    result.success(null)
+                }
                 "permissions" -> {
                     if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) result.success(true)
                     else {
                         check(permissionResult == null) { "Permission request already pending" }
                         val host = checkNotNull(activity) { "Foreground Flutter Activity required" }
                         permissionResult = result
-                        host.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7714)
+                        host.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
                     }
                 }
                 "resolveComponent" -> { val pkg = requireNotNull(call.argument<String>("package")); require(pkg in AppLauncher.TARGET_PACKAGES); async(result) {
@@ -253,7 +286,7 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
         worker.execute { try { val value = action(); main.post { result.success(value) } } catch (exception: Exception) { main.post { result.error(exception.javaClass.simpleName, exception.message, null) } } }
     }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray): Boolean {
-        if (requestCode != 7714) return false
+        if (requestCode != REQUEST_NOTIFICATIONS && requestCode != REQUEST_AUDIO) return false
         permissionResult?.success(grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED); permissionResult = null; return true
     }
     override fun onAttachedToActivity(binding: ActivityPluginBinding) { activity = binding.activity; activityBinding = binding; binding.addRequestPermissionsResultListener(this) }

@@ -76,6 +76,13 @@ class AmbientTriggerActivity : Activity(), Listener {
         if (trimmed.isEmpty() || trimmed.length > 2000) { onError("Task must be 1-2000 characters."); return }
         if (AmbientAccessibilityServiceRef.connected() == null) { onError("Enable AmbientAccessibilityService first."); return }
         captured = true
+        // Tell Dart what was heard, so the UI can show the task and its outcome.
+        sendBroadcast(
+            Intent(AmbientService.ACTION_TRIGGER)
+                .setPackage(packageName)
+                .putExtra(AmbientService.EXTRA_TASK, trimmed)
+                .putExtra(AmbientService.EXTRA_SOURCE, AmbientService.SOURCE_NOTIFICATION_ACTION),
+        )
         val intent = Intent(this, AmbientService::class.java)
             .setAction(AmbientService.ACTION_RUN)
             .putExtra(AmbientService.EXTRA_TASK, trimmed)

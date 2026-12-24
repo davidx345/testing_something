@@ -8,8 +8,8 @@ import com.ambient.android.contracts.ScreenState
 import org.json.JSONArray
 import org.json.JSONObject
 
-class ScreenReader(private val rootProvider: (Int) -> AccessibilityNodeInfo?) {
-    fun read(displayId: Int): ScreenState {
+class ScreenReader(private val rootProvider: (Int) -> AccessibilityNodeInfo?) : ScreenSource {
+    override fun read(displayId: Int): ScreenState {
         val root = rootProvider(displayId) ?: return ScreenState(displayId, "", emptyList(), "No accessibility tree")
         val nodes = mutableListOf<ScreenNode>()
         val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>().apply { add(root to 0) }

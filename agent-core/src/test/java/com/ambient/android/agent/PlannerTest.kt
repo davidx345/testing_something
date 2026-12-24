@@ -1,6 +1,9 @@
 package com.ambient.android.agent
 
 import com.ambient.android.contracts.AgentAction
+import com.ambient.android.contracts.ScreenBounds
+import com.ambient.android.contracts.ScreenNode
+import com.ambient.android.contracts.ScreenState
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -28,5 +31,31 @@ class PlannerTest {
     }
     @Test(expected = PlannerException::class) fun duplicateFieldsAreRejected() {
         Planner.parseAction("""{"action":"finish","action":"finish"}""")
+    }
+
+    // ---- Stage 3: bounded conversation history -------------------------------
+
+    @Test fun historyBoundsMatchTheDocumentedValues() {
+        assertEquals(6, Planner.MAX_HISTORY_ENTRIES)
+        assertEquals(2048, Planner.MAX_HISTORY_CHARS)
+    }
+
+    @Test fun stubPlannerIgnoresHistoryEntirely() {
+        // The stub path must not depend on history: same screen in, same action out,
+        // no matter how many steps have already run.
+        val planner = Planner(PlannerConfig("https://example.test/v1", "m", ""), "task") {}
+        val screen = ScreenState(
+            displayId = 1,
+            packageName = "com.moniepoint.app",
+            nodes = listOf(
+                ScreenNode("Transfer", "", "bank:id/t", ScreenBounds(0, 0, 1, 1), true, false, true, false, 0),
+            ),
+        )
+        val first = planner.nextAction(screen)
+        repeat(24) { planner.nextAction(screen) }
+        val later = planner.nextAction(screen)
+
+        assertEquals(AgentAction.TapText("Transfer"), first)
+        assertEquals("stub output must not drift with history", first, later)
     }
 }

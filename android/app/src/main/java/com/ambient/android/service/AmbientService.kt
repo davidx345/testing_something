@@ -37,7 +37,7 @@ import com.ambient.android.handoff.UserConfirmActivity
 import com.ambient.android.settings.AiSettingsStore
 import com.ambient.android.shell.ShellBridge
 import com.ambient.android.trigger.AmbientTriggerActivity
-import com.ambient.android.trigger.AmbientWakeWord
+import com.ambient.android.trigger.WakeWordController
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -55,7 +55,17 @@ class AmbientService : Service() {
         /** Explicit, user-initiated wake-word listening. Never sent automatically. */
         const val ACTION_WAKE_START = "com.ambient.android.WAKE_START"
         const val ACTION_WAKE_STOP = "com.ambient.android.WAKE_STOP"
+        /** Emitted when a tile / notification / wake-word trigger produced a task. */
+        const val ACTION_TRIGGER = "com.ambient.android.TRIGGER"
+        /** Cancels the running task without ending the session (voice or UI). */
+        const val ACTION_CANCEL_TASK = "com.ambient.android.CANCEL_TASK"
+        /** Emitted when a voice barge-in ("stop"/"cancel") stopped the running task. */
+        const val ACTION_TRIGGER_CANCELLED = "com.ambient.android.TRIGGER_CANCELLED"
         const val EXTRA_TASK = "task"
+        const val EXTRA_SOURCE = "trigger_source"
+        const val SOURCE_WAKE_WORD = "WAKE_WORD"
+        const val SOURCE_QS_TILE = "QS_TILE"
+        const val SOURCE_NOTIFICATION_ACTION = "NOTIFICATION_ACTION"
         const val EXTRA_TOKEN = "handoff_token"
         const val EXTRA_REASON = "handoff_reason"
         const val EXTRA_PACKAGE = "bank_package"
@@ -75,7 +85,7 @@ class AmbientService : Service() {
     @Volatile private var displayId = 0
     @Volatile private var bankPackage = ""
     @Volatile private var hadShell = false
-    private var wakeWord: AmbientWakeWord? = null
+    private var wakeWord: WakeWordController? = null
     @Volatile private var wakeWordRequested = false
     private var handoffToken: String? = null
     private var handoffReason: String? = null
@@ -140,6 +150,7 @@ class AmbientService : Service() {
         when (action) {
             ACTION_SHELL_CHANGED -> updateNotification()
             ACTION_WAKE_START -> startWakeWord()
+            ACTION_CANCEL_TASK -> cancelRunningTask("user")
             ACTION_RUN -> {
                 val task = intent?.getStringExtra(EXTRA_TASK).orEmpty().trim()
                 if (task.isEmpty() || task.length > 2000) ProbeLog.warn("AGENT_TASK_INVALID")
@@ -217,27 +228,63 @@ class AmbientService : Service() {
     /**
      * Starts wake-word ("Ambient") listening. ONLY reached from ACTION_WAKE_START, which Dart sends
      * from an explicit user toggle — the microphone is never started automatically by this service.
+     *
+     * Listening is a continuous RE-ARMING listener, not an always-on hotword: it re-arms after each
+     * captured task and backs off on error. It stops when the user stops it, when the session stops,
+     * or when accessibility is revoked.
      */
     private fun startWakeWord() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             ProbeLog.warn("WAKE_WORD_RECORD_AUDIO_NOT_GRANTED")
             return
         }
-        if (wakeWord?.isListening() == true) return
-        val word = (wakeWord ?: AmbientWakeWord().also { wakeWord = it }).apply { configure("ambient") }
-        word.setListener(object : AmbientWakeWord.Listener {
-            override fun onListeningChanged(listening: Boolean) {
-                ProbeLog.info("WAKE_WORD_LISTENING=$listening")
-                handler.post { if (!destroyed) updateNotification() }
-            }
-            override fun onHeard(text: String) = Unit
-            override fun onError(message: String) = ProbeLog.warn("WAKE_WORD_ERROR $message")
-        })
-        word.setTaskListener { task ->
-            ProbeLog.info("WAKE_WORD_TASK")
-            worker.execute { if (!destroyed) startAgent(task) }
+        if (destroyed) return
+        val controller = wakeWord ?: WakeWordController(applicationContext, wakeCallbacks).also { wakeWord = it }
+        if (!controller.start()) {
+            ProbeLog.warn("WAKE_WORD_START_FAILED")
+            return
         }
-        if (!word.start(applicationContext)) { ProbeLog.warn("WAKE_WORD_START_FAILED"); wakeWord = null } else wakeWordRequested = true
+        wakeWordRequested = true
+        updateNotification()
+    }
+
+    /** Re-arm/policy callbacks. Kept as a field so the controller can be recreated cheaply. */
+    private val wakeCallbacks = object : WakeWordController.Callbacks {
+        override fun onTask(task: String) {
+            ProbeLog.info("WAKE_WORD_TASK")
+            // Reported to Dart so the UI can show what was heard and its outcome.
+            sendBroadcast(Intent(ACTION_TRIGGER).setPackage(packageName)
+                .putExtra(EXTRA_TASK, task).putExtra(EXTRA_SOURCE, SOURCE_WAKE_WORD))
+            worker.execute { if (!destroyed) startAgent(task) }
+            updateNotification()
+        }
+
+        override fun onCancelRequested() {
+            ProbeLog.info("WAKE_WORD_CANCEL")
+            sendBroadcast(Intent(ACTION_TRIGGER_CANCELLED).setPackage(packageName))
+            handler.post { if (!destroyed) cancelRunningTask("voice") }
+        }
+
+        override fun onListeningChanged(listening: Boolean) {
+            ProbeLog.info("WAKE_WORD_LISTENING=$listening")
+            handler.post { if (!destroyed) updateNotification() }
+        }
+
+        override fun onError(message: String) {
+            ProbeLog.warn("WAKE_WORD_ERROR $message")
+        }
+    }
+
+    /** Stops the currently running task without ending the session. */
+    private fun cancelRunningTask(origin: String) {
+        val running = loop
+        if (running == null) {
+            ProbeLog.info("CANCEL_NO_TASK")
+            return
+        }
+        running.cancel("CANCELLED_BY_${origin.uppercase()}")
+        loop = null
+        updateNotification()
     }
 
     private fun stopWakeWord() {
@@ -247,7 +294,7 @@ class AmbientService : Service() {
     }
 
     /** True only while the user-requested recognizer is actually listening. */
-    fun isWakeWordListening(): Boolean = wakeWord?.isListening() == true
+    fun isWakeWordListening(): Boolean = wakeWord?.isListening == true
 
     private fun notification(): Notification {
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -256,7 +303,7 @@ class AmbientService : Service() {
                 .putExtra(EXTRA_REASON, handoffReason).putExtra(EXTRA_PACKAGE, bankPackage)
         val stop = PendingIntent.getService(this, 7, Intent(this, AmbientService::class.java).setAction(ACTION_STOP), flags)
         val talk = PendingIntent.getActivity(this, 9, AmbientTriggerActivity.intentFor(this), flags)
-        val wakeLabel = if (wakeWord?.isListening() == true) "Wake word: on" else "Talk to Ambient"
+        val wakeLabel = if (wakeWord?.isListening == true) "Wake word: on" else "Talk to Ambient"
         return Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("Ambient is active")
             .setContentText(handoffReason ?: if (bridge.isConnected()) "Tap to stop" else "Main-screen-only: ADB bridge disconnected. Tap to stop.")
@@ -271,7 +318,16 @@ class AmbientService : Service() {
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
         }
     }
-    private fun stopSession() { generation.incrementAndGet(); loop?.close(); stopSelf() }
+    private fun stopSession() {
+        generation.incrementAndGet()
+        // Ending the session must end listening: the policy is marked stopped so
+        // no pending re-arm can bring the microphone back after this point.
+        wakeWordRequested = false
+        wakeWord?.stop()
+        loop?.close()
+        loop = null
+        stopSelf()
+    }
     override fun onDestroy() {
         destroyed = true; isRunning = false; generation.incrementAndGet(); loop?.close()
         wakeWordRequested = false

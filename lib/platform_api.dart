@@ -4,8 +4,9 @@ import 'package:flutter/services.dart';
 
 import 'autopair_contract.dart';
 import 'device_controller.dart';
+import 'task_run.dart';
 
-class PlatformApi implements DeviceController, AutopairEvents {
+class PlatformApi implements DeviceController, AutopairEvents, TriggerRunner {
   static const methods = MethodChannel('ambient/platform');
   static const shell = MethodChannel('ambient/shell');
   static const events = EventChannel('ambient/events');
@@ -97,6 +98,18 @@ class PlatformApi implements DeviceController, AutopairEvents {
 
   @override
   Future<void> stopWakeWord() => call<void>('wake.stop').then((_) {});
+
+  /// Runtime RECORD_AUDIO request.
+  ///
+  /// Without this the wake-word toggle would fail on a fresh install instead of
+  /// showing the system dialog. Called before `wake.start`.
+  @override
+  Future<bool> requestAudioPermission() async =>
+      await call<bool>('permissions.audio') == true;
+
+  /// Stops the task currently running, without ending the session.
+  @override
+  Future<void> cancelTask() => call<void>('agent.cancelTask').then((_) {});
 
   // --- Auto-pair ------------------------------------------------------------
 

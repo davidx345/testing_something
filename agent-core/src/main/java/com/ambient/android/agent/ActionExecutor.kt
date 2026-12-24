@@ -10,8 +10,18 @@ interface AgentDevice {
     fun fallbackTap(displayId: Int, bounds: ScreenBounds): Boolean
 }
 
-class ActionExecutor(private val reader: ScreenReader, private val device: AgentDevice, private val log: (String) -> Unit) {
-    fun execute(displayId: Int, action: AgentAction, expectedPackage: String): AgentAction {
+/** Reads a screen. An interface so the loop can be driven without Android in JVM tests. */
+interface ScreenSource {
+    fun read(displayId: Int): ScreenState
+}
+
+/** Executes one action. An interface for the same reason as [ScreenSource]. */
+interface ActionSink {
+    fun execute(displayId: Int, action: AgentAction, expectedPackage: String): AgentAction
+}
+
+class ActionExecutor(private val reader: ScreenSource, private val device: AgentDevice, private val log: (String) -> Unit) : ActionSink {
+    override fun execute(displayId: Int, action: AgentAction, expectedPackage: String): AgentAction {
         if (action !is AgentAction.TapText && action !is AgentAction.TypeInto) return action
         val fresh: ScreenState = reader.read(displayId)
         if (fresh.packageName != expectedPackage) return AgentAction.PauseForUser("The active app changed; check the bank screen yourself.")

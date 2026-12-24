@@ -36,6 +36,14 @@ abstract class DeviceController {
   /// Native wake-word listening state.
   Future<bool> wakeListening();
 
+  /// Requests RECORD_AUDIO at runtime. Returns the resulting grant state.
+  /// Must be called before [startWakeWord], otherwise a fresh install fails
+  /// with a permission error instead of prompting the user.
+  Future<bool> requestAudioPermission();
+
+  /// Stops the currently running task without ending the session.
+  Future<void> cancelTask();
+
   /// Starts wake-word listening. Kotlin requires the accessibility service, the
   /// notification permission and RECORD_AUDIO, and throws otherwise.
   Future<void> startWakeWord();
