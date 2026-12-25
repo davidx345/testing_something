@@ -82,12 +82,24 @@ The app walks you through it. If any step can't be automated, it will tell you
 
 Target outcome: the top of the screen shows **`SHELL_CONNECTED=true`**.
 
-**If pairing fails:** tap **"Manual setup (advanced)"**, then fill in:
-- Phone IP
-- Pairing port + 6-digit code (from *Wireless debugging → Pair device with pairing code*)
-- Connection port (from the main *Wireless debugging* screen — **this is a different port**)
+**If the automatic setup fails:** tap **"Manual setup (3 numbers)"**. It walks you
+through **one step at a time** — you are never shown four boxes at once:
 
-Then tap **"Pair & connect on this phone"** → **I consent**.
+1. **Step 1** — tap **Open Wireless debugging**
+2. **Step 2** — on your phone tap **"Pair device with pairing code"** so the popup
+   is open, then tap **"Popup is open — start the 60s timer"**
+3. **Step 3** — type just three numbers, then tap **Pair & connect**:
+   - **Pairing port** — 5 digits, from the **POPUP**
+   - **Pairing code** — 6 digits, from the **POPUP**
+   - **Connection port** — from the **MAIN** Wireless debugging screen
+
+   A countdown shows how long the code stays valid. The app refuses to continue if
+   the two ports are the same number — they are always different.
+4. **Step 4** — done.
+
+> ⚠️ **The pairing port and the connection port are different numbers.** Using the
+> connection port as the pairing port is the single most common mistake and it
+> produces a confusing "Broken pipe" error.
 
 > ⚠️ The pairing code is single-use and expires. Open the popup right before you
 > type it.
@@ -195,7 +207,10 @@ first task without you pressing anything again.
 | Wake word stops after a few minutes | Redo **A1** (battery + autostart + lock in recents) |
 | Mic indicator never lights up | Check **Settings → Apps → Ambient → Permissions → Microphone** is allowed |
 | Nothing happens when I speak | Speak the wake word and the task in one breath: *"Ambient, open Moniepoint"* |
-| `SHELL_CONNECTED=false` | Re-do A3; use Manual setup. This must be `true` for tasks to run |
+| SHELL_CONNECTED=false | Re-do A3. This must be 	rue for tasks to run |
+| **"Broken pipe"** error | The pairing port expired or was wrong. Reopen **"Pair device with pairing code"**, use the **NEW** port and code, and pair within 60 seconds |
+| "The pairing port and the connection port cannot be the same" | You typed the same number twice. The pairing port is inside the **popup**; the connection port is on the **main** screen |
+| The **Set up pairing automatically** button does nothing | The automatic reader needs Accessibility. Enable **Settings → Accessibility → Ambient**, then use **Manual setup (3 numbers)** |
 | Probe shows `NODES=0` | The bank app is hiding its screen — report it, it is a real finding |
 | Bank app never opens | Report which bank you tried; try one of the other two |
 | Task stops and asks me to do the step | That is the **stub planner** (no API key). Add one in **A5** for automatic planning |
