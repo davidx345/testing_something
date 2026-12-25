@@ -1,11 +1,11 @@
 import 'package:ambient_android/main.dart';
 import 'package:flutter/services.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
-/// Stage 2 makes [ConsentScreen] the entry point, so these tests walk the real
-/// user journey: consent first, then the preserved Stage 1 UI behind the
-/// advanced link. They also assert the decline path touches nothing.
+/// Stage 3 pairing rework: the entry screen offers automatic setup first and a
+/// SHORT manual fallback second. These tests walk that real journey and assert
+/// nothing is touched before consent.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -39,62 +39,43 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('Wireless debugging'), findsWidgets);
-    expect(find.text('I consent & set up Ambient'), findsOneWidget);
-    expect(find.text('Manual setup (advanced)'), findsOneWidget);
+    // The primary action is the automatic one.
+    expect(find.text('Set up pairing automatically'), findsOneWidget);
+    // The fallback is described by how little it asks for.
+    expect(find.text('Manual setup (3 numbers)'), findsOneWidget);
     // Nothing may be touched before consent.
     expect(methodCalls, isEmpty);
   });
 
-  testWidgets('manual setup keeps the Stage 1 UI reachable', (tester) async {
-    await tester.pumpWidget(const AmbientApp());
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('Manual setup (advanced)'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('SHELL_CONNECTED=false'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.text('Pair & connect on this phone'),
-      180,
-      scrollable: find
-          .descendant(
-            of: find.byType(ListView).first,
-            matching: find.byType(Scrollable),
-          )
-          .first,
-    );
-    expect(find.text('Pair & connect on this phone'), findsOneWidget);
-    // The Stage 1 promise still holds: no external adb instructions.
-    expect(find.textContaining('run adb pair'), findsNothing);
-  });
-
-  testWidgets('manual pairing validates before opening the shell', (
+  testWidgets('the manual fallback is the SHORT flow, not the old screen', (
     tester,
   ) async {
     await tester.pumpWidget(const AmbientApp());
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Manual setup (advanced)'));
+
+    await tester.tap(find.text('Manual setup (3 numbers)'));
     await tester.pumpAndSettle();
 
-    await tester.scrollUntilVisible(
-      find.text('Pair & connect on this phone'),
-      180,
-      scrollable: find
-          .descendant(
-            of: find.byType(ListView).first,
-            matching: find.byType(Scrollable),
-          )
-          .first,
-    );
-    await tester.tap(find.text('Pair & connect on this phone'));
+    // One action at a time.
+    expect(find.text('Step 1 of 4'), findsOneWidget);
+    expect(find.text('Open Wireless debugging'), findsOneWidget);
+    // The old four-field screen is NOT what the user meets first.
+    expect(find.text('Pair & connect on this phone'), findsNothing);
+  });
+
+  testWidgets('the short flow never shows fields before the popup step', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const AmbientApp());
     await tester.pumpAndSettle();
-    await tester.tap(find.text('I consent'));
+    await tester.tap(find.text('Manual setup (3 numbers)'));
     await tester.pumpAndSettle();
 
-    expect(
-      find.textContaining('Enter the phone IP address', findRichText: true),
-      findsOneWidget,
-    );
-    expect(find.text('SHELL_CONNECTED=true'), findsNothing);
+    final labels = tester
+        .widgetList<TextField>(find.byType(TextField))
+        .map((f) => f.decoration?.labelText ?? '')
+        .toList();
+    expect(labels.any((l) => l.contains('Pairing port')), isFalse);
+    expect(labels.any((l) => l.contains('Six-digit')), isFalse);
   });
 }

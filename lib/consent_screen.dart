@@ -17,8 +17,8 @@ const String consentDisclosure =
     'your phone. Ambient will never enter your PIN or password — it will pause '
     'and hand control back to you. You can stop this anytime in Settings.';
 
-const String consentPrimaryLabel = 'I consent & set up Ambient';
-const String consentSecondaryLabel = 'Manual setup (advanced)';
+const String consentPrimaryLabel = 'Set up pairing automatically';
+const String consentSecondaryLabel = 'Manual setup (3 numbers)';
 
 /// Outcome of the consent gate.
 enum ConsentDecision { accepted, declined }
@@ -164,6 +164,13 @@ class _ConsentScreenState extends State<ConsentScreen> {
           padding: const EdgeInsets.all(16),
           children: [
             const Text(consentDisclosure, style: TextStyle(fontSize: 16)),
+            const SizedBox(height: 8),
+            const Text(
+              'One tap: Ambient turns on Wireless debugging and reads the '
+              'pairing code off your screen by itself. If it cannot, it will '
+              'hand you three numbers to type — nothing else.',
+              style: TextStyle(fontSize: 13),
+            ),
             const SizedBox(height: 20),
             FilledButton(
               key: const Key('consent-primary'),

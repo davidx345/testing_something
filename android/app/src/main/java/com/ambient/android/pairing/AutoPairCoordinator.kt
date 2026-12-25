@@ -3,6 +3,7 @@ package com.ambient.android.pairing
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -107,11 +108,31 @@ class AutoPairCoordinator(private val context: Context) {
     fun start() {
         stopped.set(false)
         worker.execute {
-            try { run() } catch (exception: Exception) {
+            try {
+                logDevice()
+                run()
+            } catch (exception: Exception) {
                 ProbeLog.warn("AUTOPAIR failed ${exception.javaClass.simpleName}")
                 abortSafely("AUTOPAIR_EXCEPTION: ${exception.message ?: exception.javaClass.simpleName}")
             }
         }
+    }
+
+    /**
+     * Recorded in the pairing log so a failed run can be matched to the exact ROM.
+     * MIUI, HyperOS, Samsung, Pixel and stock Android all label these screens
+     * differently, so this is the first thing to check when navigation fails.
+     */
+    private fun logDevice() {
+        val brand = Build.MANUFACTURER.orEmpty()
+        val model = Build.MODEL.orEmpty()
+        val release = Build.VERSION.RELEASE.orEmpty()
+        val sdk = Build.VERSION.SDK_INT
+        val rom = listOfNotNull(
+            System.getProperty("ro.miui.ui.version.name")?.let { "MIUI $it" },
+            System.getProperty("ro.mi.os.version.name")?.let { "HyperOS $it" },
+        ).joinToString(" ").ifBlank { "unknown-rom" }
+        ProbeLog.info("PAIR_DEVICE brand=$brand model=$model android=$release sdk=$sdk rom=$rom")
     }
 
     private fun run() {

@@ -191,6 +191,18 @@ class AdbSession {
     int connectPort,
   ) async {
     validate(host, connectPort);
+    // Reject the failure that was actually observed in the field: the connection
+    // port supplied where the pairing port belongs. Without this, flutter_adb
+    // connects to a port that was never a pairing port and dies with
+    // "Broken pipe", which tells the user nothing.
+    if (pairPort == connectPort) {
+      throw ArgumentError(
+        'The pairing port and the connection port cannot be the same '
+        '($pairPort). The pairing port is the 5-digit number inside the "Pair '
+        'device with pairing code" popup; the connection port is the different '
+        'number on the main Wireless debugging screen.',
+      );
+    }
     await pair(host, pairPort, code);
     await connect(host, connectPort);
   }

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'adb_session.dart';
 import 'consent_screen.dart';
+import 'manual_pairing_screen.dart';
 import 'manual_screen.dart';
 import 'platform_api.dart';
 import 'task_run.dart';
@@ -86,6 +87,23 @@ class _AmbientRootState extends State<AmbientRoot> {
     );
   }
 
+  /// The short fallback: three numbers, one action at a time.
+  void _openManualPairing(AdbSession session) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ManualPairingScreen(
+          session: session,
+          initialHost: session.manualHost,
+          onOpenWirelessDebugging: () =>
+              _platform.call<void>('developer.open').then((_) {}),
+          // The full Stage 1 screen stays reachable for Probe / Agent / AI
+          // Settings, but it is no longer the first thing a stuck user meets.
+          onOpenAdvanced: () => _openManual(session),
+        ),
+      ),
+    );
+  }
+
   void _openTriggers() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -130,7 +148,9 @@ class _AmbientRootState extends State<AmbientRoot> {
         Expanded(
           child: ConsentScreen(
             platform: _platform,
-            onManualSetup: _openManual,
+            // The fallback is the SHORT flow (3 numbers), not the full Stage 1
+            // screen: that screen is what caused the field failure.
+            onManualSetup: _openManualPairing,
             onOpenTriggers: _openTriggers,
           ),
         ),
