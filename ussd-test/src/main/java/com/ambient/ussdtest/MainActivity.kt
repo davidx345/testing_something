@@ -78,6 +78,12 @@ class MainActivity : AppCompatActivity() {
             textSize = 22f
         })
 
+        root.addView(TextView(this).apply {
+            text = "USSD sessions cost N6.98 from airtime — ensure airtime balance and network are available."
+            textSize = 12f
+            setPadding(0, 12, 0, 12)
+        })
+
         statusView = TextView(this).apply { textSize = 13f }
         root.addView(statusView)
 
@@ -246,9 +252,19 @@ class MainActivity : AppCompatActivity() {
                         requestUssd: String?,
                         response: CharSequence?,
                     ) {
+                        val text = response?.toString().orEmpty()
+                        if (UssdWindowFilter.isCarrierError(text)) {
+                            // BUG 2: the carrier answered with a failure, not a menu.
+                            UssdLog.w("USSD_CARRIER_ERROR: ${text.lineSequence().first().take(120)}")
+                            UssdLog.raw(text)
+                            UssdLog.i(
+                                "Not a success. Check airtime balance and network, then retry.",
+                            )
+                            return
+                        }
                         UssdLog.i("USSD_RESPONSE_RECEIVED")
-                        UssdLog.raw(response?.toString().orEmpty())
-                        handler.post { evaluate(response?.toString().orEmpty()) }
+                        UssdLog.raw(text)
+                        handler.post { evaluate(text) }
                     }
 
                     override fun onReceiveUssdResponseFailed(
@@ -257,6 +273,10 @@ class MainActivity : AppCompatActivity() {
                         failureCode: Int,
                     ) {
                         UssdLog.w("USSD_ERROR_NOT_ALLOWED failureCode=$failureCode")
+                        UssdLog.i(
+                            "The network rejected the request. Common causes: no airtime, " +
+                                "no signal, or the SIM does not support this code.",
+                        )
                     }
                 },
                 handler,

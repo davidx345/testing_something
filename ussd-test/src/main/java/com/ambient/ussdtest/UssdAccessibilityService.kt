@@ -55,27 +55,37 @@ class UssdAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val root = rootInActiveWindow ?: return
         val packageName = root.packageName?.toString().orEmpty()
-
-        // The USSD dialog belongs to the phone/com.android.phone app, and on MIUI
-        // it can also surface through the system UI. Read everything, but only act
-        // on text that looks like a USSD session.
         val text = readText(root)
         if (text.isBlank()) return
 
-        val looksUssd = text.contains("USSD", true) ||
-            text.contains("MMI", true) ||
-            text.contains("*919", true) ||
-            UssdParser.looksLikeWelcomeMenu(text) ||
-            packageName.contains("phone", true) ||
-            packageName.contains("android", true)
-
-        if (!looksUssd) return
+        // THE GATE. Only a real telephony USSD dialog is acted on. Everything else
+        // — Settings, the launcher, this app's own screen — is ignored *before* the
+        // parser runs, so its text can never trigger a PIN handoff. This was the
+        // confirmed field bug: the accessibility description contains "PIN", so
+        // acting on our own window stopped the whole flow.
+        when (UssdWindowFilter.classify(packageName, text)) {
+            UssdWindowFilter.Verdict.IGNORED_PACKAGE -> return
+            UssdWindowFilter.Verdict.NOT_TELEPHONY -> return
+            UssdWindowFilter.Verdict.NOT_USSD_TEXT -> return
+            UssdWindowFilter.Verdict.ACT_ON_IT -> Unit
+        }
 
         synchronized(LOCK) {
             val now = System.currentTimeMillis()
             if (text == lastHandledText && now - lastHandledAt < 4_000) return
             lastHandledText = text
             lastHandledAt = now
+
+            // The carrier can answer with a failure instead of a dialog.
+            if (UssdWindowFilter.isCarrierError(text)) {
+                UssdLog.w("USSD_CARRIER_ERROR: ${text.lineSequence().first().take(120)}")
+                UssdLog.raw(text)
+                UssdLog.i(
+                    "The network refused the session. Check airtime balance and signal, " +
+                        "then try again. This is not a USSD menu.",
+                )
+                return
+            }
 
             UssdLog.i("USSD_DIALOG_VISIBLE pkg=$packageName")
             UssdLog.raw(text)
@@ -88,6 +98,7 @@ class UssdAccessibilityService : AccessibilityService() {
                 }
 
                 is UssdDecision.Accept -> {
+                    UssdLog.i("USSD_FEE_PROMPT_VISIBLE")
                     // Prefer the word the dialog itself used, then the ordered
                     // fallbacks. Matching lives in UssdDialogActions so it is tested.
                     val label = UssdDialogActions.acceptButton(decision.button, clickableLabels(root))
