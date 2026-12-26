@@ -259,6 +259,22 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- SIMs
 
+    /** Android 10+ restricts sendUssdRequest to the default dialer / carrier apps. */
+    private fun isDefaultDialer(): Boolean = try {
+        val role = android.app.role.RoleManager.ROLE_DIALER
+        val manager = getSystemService(android.app.role.RoleManager::class.java)
+        manager?.isRoleHeld(role) == true
+    } catch (exception: Exception) {
+        false
+    }
+
+    /** Human-readable meaning of the two documented failure codes. */
+    private fun describeFailure(code: Int): String = when (code) {
+        -1 -> "USSD_RETURN_FAILURE - Android could not complete the request"
+        -2 -> "USSD_ERROR_SERVICE_UNAVAIL - USSD service unavailable"
+        else -> "unknown code"
+    }
+
     /** Reads the active SIMs and rebuilds the selector. */
     private fun loadSims() {
         simGroup.removeAllViews()
@@ -416,10 +432,24 @@ class MainActivity : AppCompatActivity() {
                         requestUssd: String?,
                         failureCode: Int,
                     ) {
-                        UssdLog.w("USSD_ERROR_NOT_ALLOWED failureCode=$failureCode")
+                        // failureCode is one of exactly two constants:
+                        //   USSD_RETURN_FAILURE (-1)      generic framework failure
+                        //   USSD_ERROR_SERVICE_UNAVAIL (-2)
+                        // -1 is NOT a network rejection: Android never got the
+                        // request onto the network. The usual cause is that this
+                        // app is not the default dialer, which Android 10+ requires
+                        // for sendUssdRequest.
+                        UssdLog.w("USSD_ERROR_NOT_ALLOWED failureCode=$failureCode (${describeFailure(failureCode)})")
+                        if (!isDefaultDialer()) {
+                            UssdLog.i(
+                                "This app is not the phone's default dialer. Android 10+ lets only " +
+                                    "the default dialer (or a carrier-privileged app) send USSD, " +
+                                    "which is the most likely cause of failureCode=-1.",
+                            )
+                        }
                         UssdLog.i(
-                            "The network rejected the request. Common causes: no airtime, " +
-                                "no signal, or the SIM does not support this code.",
+                            "To tell app-limitation from network: dial the same code by hand in the " +
+                                "phone's own dialer. If that works, the SIM and airtime are fine.",
                         )
                     }
                 },
