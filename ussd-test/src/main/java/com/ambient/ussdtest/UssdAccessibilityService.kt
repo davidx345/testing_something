@@ -88,11 +88,15 @@ class UssdAccessibilityService : AccessibilityService() {
                 }
 
                 is UssdDecision.Accept -> {
-                    val clicked = clickButton(root, decision.button)
+                    // Prefer the word the dialog itself used, then the ordered
+                    // fallbacks. Matching lives in UssdDialogActions so it is tested.
+                    val label = UssdDialogActions.acceptButton(decision.button, clickableLabels(root))
+                    val clicked = label != null && clickButton(root, label)
                     if (clicked) {
-                        UssdLog.i("USSD_FEE_ACCEPTED button=${decision.button}")
+                        UssdLog.i("USSD_FEE_ACCEPTED button=$label")
+                        reReadSoon()
                     } else {
-                        UssdLog.w("USSD_ACCEPT_BUTTON_NOT_FOUND looking for '${decision.button}'")
+                        UssdLog.w("USSD_ACCEPT_BUTTON_NOT_FOUND looking for '${decision.button}' among ${clickableLabels(root)}")
                         logTree(root)
                     }
                 }
@@ -101,6 +105,7 @@ class UssdAccessibilityService : AccessibilityService() {
                     val typed = reply(root, decision.text)
                     if (typed) {
                         UssdLog.i("USSD_REPLY_SENT: \"${decision.text}\"")
+                        reReadSoon()
                     } else {
                         UssdLog.w("USSD_REPLY_FAILED could not type into the dialog")
                         logTree(root)
@@ -126,6 +131,22 @@ class UssdAccessibilityService : AccessibilityService() {
         }
         walk(root, 0)
         return builder.toString().trim()
+    }
+
+    /** Visible labels of every clickable node, used for tested button matching. */
+    private fun clickableLabels(root: AccessibilityNodeInfo?): List<String> {
+        val labels = mutableListOf<String>()
+        val visited = HashSet<AccessibilityNodeInfo>()
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 24 || visited.size >= 400 || !visited.add(node)) return
+            if (node.isClickable) {
+                val label = node.text?.toString() ?: node.contentDescription?.toString()
+                if (!label.isNullOrBlank()) labels.add(label)
+            }
+            for (i in 0 until node.childCount.coerceAtMost(60)) walk(node.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        return labels
     }
 
     /** Clicks the first clickable node whose label matches [label]. */
@@ -164,10 +185,10 @@ class UssdAccessibilityService : AccessibilityService() {
             UssdLog.w("USSD_SET_TEXT_REJECTED")
             return false
         }
-        // Submit, in order of what the dialog is most likely to show.
-        for (label in listOf("send", "reply", "submit", "ok", "continue")) {
-            if (clickButton(rootInActiveWindow, label)) return true
-        }
+        // Submit, using the same tested ordering the unit tests cover.
+        val live = rootInActiveWindow
+        val send = UssdDialogActions.sendButton(clickableLabels(live))
+        if (send != null && clickButton(live, send)) return true
         UssdLog.w("USSD_SEND_BUTTON_NOT_FOUND after typing")
         return true
     }
@@ -183,6 +204,23 @@ class UssdAccessibilityService : AccessibilityService() {
             return null
         }
         return walk(root, 0)
+    }
+
+    /** Re-reads the dialog shortly after acting, and logs whatever comes next. */
+    private fun reReadSoon() {
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        handler.postDelayed({
+            val text = readText(rootInActiveWindow)
+            if (text.isNotBlank()) {
+                UssdLog.i("USSD_NEXT_SCREEN")
+                UssdLog.raw(text)
+                // Surface a credential request immediately rather than waiting for
+                // another accessibility event that may never come.
+                if (UssdParser.containsStopWord(text)) {
+                    UssdLog.w("HANDOFF_PIN_REQUIRED the next screen asks for a credential")
+                }
+            }
+        }, 1_200)
     }
 
     /** Dumps the tree so an unreadable MIUI dialog can be fixed from evidence. */
