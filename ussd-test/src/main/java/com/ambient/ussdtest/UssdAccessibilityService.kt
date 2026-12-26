@@ -80,7 +80,7 @@ class UssdAccessibilityService : AccessibilityService() {
             UssdLog.i("USSD_DIALOG_VISIBLE pkg=$packageName")
             UssdLog.raw(text)
 
-            when (val decision = UssdParser.decide(text)) {
+            when (val decision = UssdParser.decide(text, UssdTestMode.allowSignUpReply)) {
                 is UssdDecision.Handoff -> {
                     UssdLog.w("HANDOFF_PIN_REQUIRED")
                     UssdLog.i("STOPPED: ${decision.reason}")
@@ -102,6 +102,9 @@ class UssdAccessibilityService : AccessibilityService() {
                 }
 
                 is UssdDecision.Reply -> {
+                    if (decision.testModeOverride) {
+                        UssdLog.w("TEST_MODE_AUTO_REPLY_1 the menu mentions Sign Up/Register and TEST MODE is ON")
+                    }
                     val typed = reply(root, decision.text)
                     if (typed) {
                         UssdLog.i("USSD_REPLY_SENT: \"${decision.text}\"")

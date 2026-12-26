@@ -137,7 +137,9 @@ class UssdParserTest {
 
     @Test
     fun `stop words cover credentials and irreversible actions`() {
-        for (word in listOf("pin", "otp", "password", "cvv", "bvn", "sign up", "confirm transaction")) {
+        // Sign-up wording moved to its own list so TEST MODE can relax it; it is
+        // covered by `sign-up detection is independent of the credential stop list`.
+        for (word in listOf("pin", "otp", "password", "cvv", "bvn", "confirm transaction")) {
             assertTrue("stop word missed: $word", UssdParser.containsStopWord("Enter $word now"))
         }
         assertFalse(UssdParser.containsStopWord("Welcome to UBA Magic Banking"))
@@ -148,6 +150,82 @@ class UssdParserTest {
         // A fee screen that ALSO asks for a PIN must hand off, not accept.
         val text = "A charge of ₦6.98 applies. Enter your PIN to confirm transaction"
         assertTrue(UssdParser.decide(text) is UssdDecision.Handoff)
+    }
+
+    // ---- TEST MODE override -------------------------------------------------
+
+    @Test
+    fun `toggle OFF plus the UBA sign-up menu hands off`() {
+        val text = "Welcome to UBA Magic Banking. Select 1 to get started. 1.Sign Up"
+        val decision = UssdParser.decide(text, allowSignUpReply = false)
+        assertTrue("must stay safe with the toggle off", decision is UssdDecision.Handoff)
+        assertTrue((decision as UssdDecision.Handoff).reason.contains("TEST MODE"))
+    }
+
+    @Test
+    fun `the default argument is the safe one`() {
+        // Calling without the flag must behave exactly as before.
+        val text = "Welcome to UBA Magic Banking. Select 1 to get started. 1.Sign Up"
+        assertTrue(UssdParser.decide(text) is UssdDecision.Handoff)
+    }
+
+    @Test
+    fun `toggle ON plus the UBA sign-up menu replies 1`() {
+        val text = "Welcome to UBA Magic Banking. Select 1 to get started. 1.Sign Up"
+        val decision = UssdParser.decide(text, allowSignUpReply = true)
+        assertTrue("expected a reply, got $decision", decision is UssdDecision.Reply)
+        val reply = decision as UssdDecision.Reply
+        assertEquals("1", reply.text)
+        assertTrue("must be flagged as a test-mode override", reply.testModeOverride)
+    }
+
+    @Test
+    fun `toggle ON plus a register menu replies 1`() {
+        val decision = UssdParser.decide("Welcome. Register now. 1. Register", allowSignUpReply = true)
+        assertTrue(decision is UssdDecision.Reply)
+        assertEquals("1", (decision as UssdDecision.Reply).text)
+    }
+
+    @Test
+    fun `toggle ON still hands off on every credential prompt`() {
+        // The override must never reach a PIN, OTP, password, authorisation or
+        // transaction confirmation, even with the toggle on.
+        val dangerous = listOf(
+            "Enter your PIN",
+            "Enter the OTP sent to you",
+            "Enter your password",
+            "Authorize this transaction. 1. Continue",
+            "Confirm transaction of NGN 5,000. 1. Yes",
+            "1. Sign Up\n2. Enter your PIN",
+            "Select 1 to get started. Enter your card number",
+        )
+        for (text in dangerous) {
+            val decision = UssdParser.decide(text, allowSignUpReply = true)
+            assertTrue(
+                "test mode must NOT bypass this: $text -> $decision",
+                decision is UssdDecision.Handoff,
+            )
+        }
+    }
+
+    @Test
+    fun `toggle ON does not invent a reply when no menu asks for 1`() {
+        val decision = UssdParser.decide(
+            "Welcome to UBA Magic Banking. Sign Up to continue.",
+            allowSignUpReply = true,
+        )
+        assertEquals(UssdDecision.Wait, decision)
+    }
+
+    @Test
+    fun `sign-up detection is independent of the credential stop list`() {
+        assertTrue(UssdParser.containsSignUpWord("1. Sign Up"))
+        assertTrue(UssdParser.containsSignUpWord("Register now"))
+        assertFalse(UssdParser.containsSignUpWord("Welcome to UBA Magic Banking"))
+        // A sign-up string is no longer a credential stop word...
+        assertFalse(UssdParser.containsStopWord("1. Sign Up"))
+        // ...but credentials still are.
+        assertTrue(UssdParser.containsStopWord("Enter your PIN"))
     }
 }
 

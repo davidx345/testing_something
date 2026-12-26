@@ -32,8 +32,8 @@ sealed interface UssdDecision {
     /** Click the fee/session confirmation button. */
     data class Accept(val button: String) : UssdDecision
 
-    /** Type [text] into the reply box and submit, because the menu asked for it. */
-    data class Reply(val text: String) : UssdDecision
+    /** Typing [text] into the reply box because the menu asked for it. */
+    data class Reply(val text: String, val testModeOverride: Boolean = false) : UssdDecision
 
     /** STOP. A credential or an irreversible action is being requested. */
     data class Handoff(val reason: String) : UssdDecision
@@ -48,14 +48,23 @@ sealed interface UssdDecision {
  */
 object UssdParser {
 
-    /** Words that mean "a human must take over". Checked FIRST, always. */
+    /** Words that mean "a human must take over". Checked FIRST, always, even in test mode. */
     private val STOP_WORDS = listOf(
         "pin", "otp", "one time password", "one-time password", "password",
         "authorise", "authorize", "authorization", "authorisation",
-        "sign up", "signup", "register", "confirm transaction", "confirm the transaction",
+        "confirm transaction", "confirm the transaction",
         "enter amount", "amount", "debit card", "card number", "cvv", "expiry",
         "date of birth", "bvn", "security question",
     )
+
+    /**
+     * Words that stop the flow EXCEPT when test mode is on.
+     *
+     * "Sign Up" / "Register" are safe to bypass for a mechanic test: they lead to
+     * a form, not to a credential prompt, and the next screen is re-evaluated with
+     * the full stop list. Nothing here can move money.
+     */
+    private val SIGNUP_WORDS = listOf("sign up", "signup", "register")
 
     /** Phrases that are a session/fee confirmation we may safely accept. */
     private val ACCEPT_WORDS = listOf(
@@ -89,6 +98,12 @@ object UssdParser {
         return STOP_WORDS.any { t.contains(it) }
     }
 
+    /** True when the text mentions a sign-up / registration flow. */
+    fun containsSignUpWord(text: String): Boolean {
+        val t = text.lowercase()
+        return SIGNUP_WORDS.any { t.contains(it) }
+    }
+
     private fun mentionsFee(text: String): Boolean {
         val t = text.lowercase()
         return ACCEPT_WORDS.any { t.contains(it) }
@@ -96,31 +111,46 @@ object UssdParser {
 
     /**
      * The single entry point. Order matters and is the whole safety story:
-     *   1. any credential / irreversible word  -> Handoff (never click)
-     *   2. fee or session confirmation         -> Accept
-     *   3. a menu that explicitly asks for 1   -> Reply("1")
-     *   4. otherwise                           -> Wait
+     *   1. any credential / irreversible word  -> Handoff (never click) — ALWAYS
+     *   2. sign-up wording                      -> Handoff, unless [allowSignUpReply]
+     *   3. fee or session confirmation         -> Accept
+     *   4. a menu that explicitly asks for 1   -> Reply("1")
+     *   5. otherwise                           -> Wait
+     *
+     * [allowSignUpReply] is the TEST-MODE override. It can only relax the
+     * sign-up/register check. It can never bypass step 1: a PIN, OTP, password,
+     * authorisation or transaction confirmation still stops the flow dead, and
+     * there is no flag that changes that.
      */
-    fun decide(text: String): UssdDecision {
+    fun decide(text: String, allowSignUpReply: Boolean = false): UssdDecision {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return UssdDecision.Wait
+        val lower = trimmed.lowercase()
 
-        // 1. Safety first. "Confirm transaction" also contains "confirm", which
-        //    could look like an accept button, so this must run before step 2.
-        val stop = STOP_WORDS.firstOrNull { trimmed.lowercase().contains(it) }
+        // 1. Credentials and irreversible actions. Unconditional.
+        val stop = STOP_WORDS.firstOrNull { lower.contains(it) }
         if (stop != null) {
             return UssdDecision.Handoff("Screen asks for \"$stop\" — a human must handle this.")
         }
 
-        // 2. Fee / session confirmation.
-        if (mentionsFee(trimmed)) {
-            val button = ACCEPT_BUTTONS.firstOrNull { trimmed.lowercase().contains(it) }
+        // 2. Sign-up wording stops the flow unless the tester opted in.
+        val signUp = SIGNUP_WORDS.firstOrNull { lower.contains(it) }
+        if (signUp != null && !allowSignUpReply) {
+            return UssdDecision.Handoff(
+                "Screen mentions \"$signUp\". Enable TEST MODE to auto-reply 1 for a mechanic test.",
+            )
+        }
+
+        // 3. Fee / session confirmation. A sign-up menu is not a fee screen, so
+        //    this is only reached for genuine charge prompts.
+        if (signUp == null && mentionsFee(trimmed)) {
+            val button = ACCEPT_BUTTONS.firstOrNull { lower.contains(it) }
             return UssdDecision.Accept(button ?: "OK")
         }
 
-        // 3. A menu asking for option 1.
+        // 4. A menu asking for option 1.
         if (asksForOptionOne(trimmed)) {
-            return UssdDecision.Reply("1")
+            return UssdDecision.Reply("1", testModeOverride = signUp != null)
         }
 
         return UssdDecision.Wait

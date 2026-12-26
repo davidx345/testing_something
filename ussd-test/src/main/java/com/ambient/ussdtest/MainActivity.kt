@@ -37,6 +37,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var logView: TextView
     private lateinit var codeField: EditText
     private lateinit var statusView: TextView
+    private lateinit var testModeSwitch: android.widget.Switch
     private val handler = Handler(Looper.getMainLooper())
     private var subscription: AutoCloseable? = null
 
@@ -115,6 +116,26 @@ class MainActivity : AppCompatActivity() {
             text = "Send USSD"
             setOnClickListener { sendUssd() }
         })
+
+        // TEST MODE. Default OFF, and labelled so its purpose is unmistakable.
+        testModeSwitch = android.widget.Switch(this).apply {
+            text = "TEST MODE: allow auto-reply 1 even if menu contains Sign Up / Register"
+            textSize = 12f
+            isChecked = UssdTestMode.allowSignUpReply
+            setPadding(0, 16, 0, 16)
+            setOnCheckedChangeListener { _, checked ->
+                UssdTestMode.allowSignUpReply = checked
+                UssdLog.w(
+                    if (checked) {
+                        "TEST_MODE_ON auto-reply 1 is allowed on Sign Up / Register menus. " +
+                            "PIN, OTP, password, authorize and confirm-transaction still STOP."
+                    } else {
+                        "TEST_MODE_OFF Sign Up / Register menus will hand off again."
+                    },
+                )
+            }
+        }
+        root.addView(testModeSwitch)
 
         root.addView(Button(this).apply {
             text = "Open Accessibility settings"
@@ -253,12 +274,17 @@ class MainActivity : AppCompatActivity() {
 
     /** Applies the same safe decision to the callback text as the a11y service does. */
     private fun evaluate(text: String) {
-        when (val decision = UssdParser.decide(text)) {
+        when (val decision = UssdParser.decide(text, UssdTestMode.allowSignUpReply)) {
             is UssdDecision.Handoff -> {
                 UssdLog.w("USSD_PIN_REQUIRED ${decision.reason}")
             }
             is UssdDecision.Accept -> UssdLog.i("USSD_FEE_ACCEPT_PROMPT (waiting for the dialog to click)")
-            is UssdDecision.Reply -> UssdLog.i("USSD_MENU_ASKS_FOR_1 (waiting for the dialog to reply)")
+            is UssdDecision.Reply -> {
+                if (decision.testModeOverride) {
+                    UssdLog.w("TEST_MODE_AUTO_REPLY_1 the menu mentions Sign Up/Register and TEST MODE is ON")
+                }
+                UssdLog.i("USSD_MENU_ASKS_FOR_1 (waiting for the dialog to reply)")
+            }
             UssdDecision.Wait -> UssdLog.i("USSD_WAIT")
         }
     }
