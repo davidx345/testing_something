@@ -14,7 +14,7 @@ plugins {
     id("org.jetbrains.kotlin.android") version "2.4.20" apply false
 }
 rootProject.name = "AmbientAndroid"
-include(":app", ":contracts", ":display-backend", ":shell-session", ":agent-core")
-for (name in listOf("contracts", "display-backend", "shell-session", "agent-core")) {
+include(":app", ":contracts", ":display-backend", ":shell-session", ":agent-core", ":ussd-test")
+for (name in listOf("contracts", "display-backend", "shell-session", "agent-core", "ussd-test")) {
     project(":$name").projectDir = file("../$name")
 }

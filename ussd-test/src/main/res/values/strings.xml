@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Ambient USSD test</string>
+    <string name="accessibility_label">Ambient USSD test</string>
+    <string name="accessibility_description">Reads the USSD dialog to accept the session fee and choose option 1 on a menu. It never types a PIN, OTP or password, and never confirms a transaction.</string>
+</resources>
