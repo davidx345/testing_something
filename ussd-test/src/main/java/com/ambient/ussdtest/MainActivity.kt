@@ -38,6 +38,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var codeField: EditText
     private lateinit var statusView: TextView
     private lateinit var testModeSwitch: android.widget.Switch
+    private lateinit var simGroup: android.widget.RadioGroup
+    private lateinit var simNoteView: TextView
+    private var sims: List<SimOption> = emptyList()
+    private var selectedSubscriptionId: Int = -1
     private val handler = Handler(Looper.getMainLooper())
     private var subscription: AutoCloseable? = null
 
@@ -52,6 +56,7 @@ class MainActivity : AppCompatActivity() {
         UssdLog.i("DEVICE brand=${Build.MANUFACTURER} model=${Build.MODEL} android=${Build.VERSION.RELEASE}")
         askPermissions()
         startForegroundService()
+        loadSims()
         refreshStatus()
     }
 
@@ -86,6 +91,26 @@ class MainActivity : AppCompatActivity() {
 
         statusView = TextView(this).apply { textSize = 13f }
         root.addView(statusView)
+
+        // ---- SIM selection ----------------------------------------------------
+        root.addView(TextView(this).apply {
+            text = "SIM to send from"
+            textSize = 13f
+            setPadding(0, 20, 0, 4)
+        })
+        simGroup = android.widget.RadioGroup(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(simGroup)
+        simNoteView = TextView(this).apply {
+            textSize = 12f
+            setTextColor(android.graphics.Color.parseColor("#B00020"))
+            setPadding(0, 4, 0, 8)
+        }
+        root.addView(simNoteView)
+
+        root.addView(Button(this).apply {
+            text = "Refresh SIM list"
+            setOnClickListener { loadSims() }
+        })
 
         root.addView(TextView(this).apply {
             text = "Bank"
@@ -185,10 +210,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshStatus() {
         val call = ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+        val phone = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
         val a11y = UssdAccessibilityService.connected != null
         statusView.text = buildString {
             append("CALL_PHONE=")
             append(if (call) "granted" else "NOT granted")
+            append("  READ_PHONE_STATE=")
+            append(if (phone) "granted" else "NOT granted")
+            append("\nSIMs=")
+            append(if (sims.isEmpty()) "none listed" else "${sims.size}")
+            append("  selected=")
+            append(if (selectedSubscriptionId > 0) "subscriptionId $selectedSubscriptionId" else "default")
             append("\nAccessibility=")
             append(if (a11y) "enabled" else "NOT enabled (required for auto-accept/reply)")
         }
@@ -201,6 +233,10 @@ class MainActivity : AppCompatActivity() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
             wanted.add(Manifest.permission.CALL_PHONE)
         }
+        // Required to list the SIMs so USSD can be sent on a chosen one.
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            wanted.add(Manifest.permission.READ_PHONE_STATE)
+        }
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -212,11 +248,94 @@ class MainActivity : AppCompatActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         refreshStatus()
+        // The SIM list is only readable once READ_PHONE_STATE is granted.
+        loadSims()
     }
 
     private fun startForegroundService() {
         val intent = Intent(this, UssdForegroundService::class.java)
         if (UssdForegroundService.isRunning) startService(intent) else startForegroundService(intent)
+    }
+
+    // ---------------------------------------------------------------- SIMs
+
+    /** Reads the active SIMs and rebuilds the selector. */
+    private fun loadSims() {
+        simGroup.removeAllViews()
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) ==
+            PackageManager.PERMISSION_GRANTED
+
+        val raw = if (!granted) null else try {
+            val manager = getSystemService(android.telephony.SubscriptionManager::class.java)
+            manager?.activeSubscriptionInfoList?.map {
+                Triple(it.subscriptionId, it.simSlotIndex, it.carrierName?.toString().orEmpty())
+            }
+        } catch (exception: SecurityException) {
+            UssdLog.w("USSD_SIM_LIST_UNAVAILABLE reason=${exception.javaClass.simpleName}")
+            null
+        }
+
+        when (val result = SimSelection.from(raw, granted)) {
+            is SimListResult.Unavailable -> {
+                sims = emptyList()
+                selectedSubscriptionId = -1
+                UssdLog.w("USSD_SIM_LIST_UNAVAILABLE reason=${result.reason}")
+                simNoteView.text =
+                    "Could not read the SIM list (${result.reason}). USSD will use the phone's " +
+                        "default SIM."
+                simGroup.addView(TextView(this).apply {
+                    text = "No SIM list available"
+                    textSize = 13f
+                })
+            }
+
+            is SimListResult.Available -> {
+                sims = result.sims
+                val persisted = getPreferences(MODE_PRIVATE).getInt("subscriptionId", -1)
+                    .takeIf { it > 0 }
+                val chosen = SimSelection.choose(sims, persisted)
+                selectedSubscriptionId = chosen?.subscriptionId ?: -1
+
+                sims.forEach { sim ->
+                    val radio = android.widget.RadioButton(this).apply {
+                        id = sim.subscriptionId
+                        text = sim.label()
+                        textSize = 13f
+                        isChecked = sim.subscriptionId == selectedSubscriptionId
+                        setOnClickListener {
+                            selectedSubscriptionId = sim.subscriptionId
+                            getPreferences(MODE_PRIVATE).edit()
+                                .putInt("subscriptionId", sim.subscriptionId).apply()
+                            UssdLog.i(
+                                "USSD_SIM_SELECTED slot=${sim.slotIndex} " +
+                                    "subscriptionId=${sim.subscriptionId} carrier=${sim.carrier}",
+                            )
+                        }
+                    }
+                    simGroup.addView(radio)
+                }
+
+                // The condition that caused failureCode=-1 in the field.
+                val defaultVoice = try {
+                    android.telephony.SubscriptionManager.getDefaultVoiceSubscriptionId()
+                } catch (exception: Exception) {
+                    -1
+                }
+                if (SimSelection.needsExplicitChoice(sims, defaultVoice)) {
+                    simNoteView.text =
+                        "Default SIM for calls is not set. Choose the SIM here — Ambient will " +
+                            "send USSD on the SIM you select."
+                } else {
+                    simNoteView.text = ""
+                }
+                if (chosen != null) {
+                    UssdLog.i(
+                        "USSD_SIM_SELECTED slot=${chosen.slotIndex} " +
+                            "subscriptionId=${chosen.subscriptionId} carrier=${chosen.carrier}",
+                    )
+                }
+            }
+        }
     }
 
     // ---------------------------------------------------------------- USSD
@@ -242,9 +361,34 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        UssdLog.i("USSD_SENT_OK code=$code")
+        // Send on the CHOSEN SIM. A plain sendUssdRequest fails with
+        // failureCode=-1 on a dual-SIM phone whose "default for calls" is
+        // "Ask every time" — the confirmed field failure.
+        val sendOn: TelephonyManager
+        val subscriptionId: Int
+        if (selectedSubscriptionId > 0) {
+            sendOn = manager.createForSubscriptionId(selectedSubscriptionId)
+            subscriptionId = selectedSubscriptionId
+        } else {
+            UssdLog.w(
+                "USSD_SIM_LIST_UNAVAILABLE reason=no SIM selected; falling back to the default " +
+                    "TelephonyManager",
+            )
+            sendOn = manager
+            subscriptionId = -1
+        }
+
+        val slot = sims.firstOrNull { it.subscriptionId == subscriptionId }?.slotIndex
+        UssdLog.i(
+            if (subscriptionId > 0) {
+                "USSD_SENT_OK code=$code subscriptionId=$subscriptionId" +
+                    (slot?.let { " slot=$it" } ?: "")
+            } else {
+                "USSD_SENT_OK code=$code subscriptionId=default"
+            },
+        )
         try {
-            manager.sendUssdRequest(
+            sendOn.sendUssdRequest(
                 code,
                 object : UssdResponseCallback() {
                     override fun onReceiveUssdResponse(
