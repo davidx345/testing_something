@@ -232,12 +232,12 @@ void main() {
 
       expect(result, isA<AutopairSuccess>());
       final success = result as AutopairSuccess;
-      expect(success.host, '192.168.1.42');
+      expect(success.host, '127.0.0.1');
       expect(success.connectionPort, 37891);
 
       // The code reached PairingTransport and nowhere else.
       expect(pairing.lastCode, '123456');
-      expect(pairing.lastHost, '192.168.1.42');
+      expect(pairing.lastHost, '127.0.0.1');
       expect(pairing.lastPort, 41765);
 
       // The native dialog is confirmed after start and before connecting.
@@ -507,8 +507,8 @@ void main() {
     );
 
     test('the verification command and marker are the documented ones', () {
-      expect(shellVerificationCommand, 'echo __AMBIENT_SHELL_OK__');
-      expect(shellVerificationMarker, '__AMBIENT_SHELL_OK__');
+      expect(shellVerificationCommand, 'echo SHELL_OK');
+      expect(shellVerificationMarker, 'SHELL_OK');
       expect(shellVerificationCommand, contains(shellVerificationMarker));
     });
   });

@@ -84,6 +84,21 @@ class DisplayAccessibility(private val serviceProvider: () -> AccessibilityServi
         }
         dump(node, depth)
     }
+    fun tapNodeAndWait(displayId: Int, bounds: Rect): Boolean {
+        check(Looper.myLooper() != Looper.getMainLooper()) { "Gesture completion cannot block the UI" }
+        require(displayId >= 0 && !bounds.isEmpty && bounds.left >= 0 && bounds.top >= 0)
+        val service = serviceProvider() ?: return false
+        val completed = java.util.concurrent.CountDownLatch(1)
+        val accepted = java.util.concurrent.atomic.AtomicBoolean()
+        val path = Path().apply { moveTo(bounds.exactCenterX(), bounds.exactCenterY()) }
+        val gesture = GestureDescription.Builder().setDisplayId(displayId)
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 60)).build()
+        if (!service.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
+            override fun onCompleted(description: GestureDescription?) { accepted.set(true); completed.countDown() }
+            override fun onCancelled(description: GestureDescription?) { completed.countDown() }
+        }, Handler(Looper.getMainLooper()))) return false
+        return completed.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS) && accepted.get()
+    }
 
     fun typeText(displayId: Int, text: String): Boolean {
         require(text.isNotEmpty()) { "Text must not be empty" }

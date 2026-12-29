@@ -6,6 +6,10 @@ import org.junit.After
 import org.junit.Test
 
 class CredentialRedactionTest {
+    @Test fun transactionPinNeverEntersPlannerText() {
+        CredentialRedaction.remember("org.example.bank", "sample-user", "sample-login", "0000")
+        assertEquals("[REDACTED]", CredentialRedaction.redact("org.example.bank", "0000"))
+    }
     @After fun clear() { CredentialRedaction.clear("org.example.bank") }
     @Test fun removesLoginAndPasswordFromScreenText() {
         CredentialRedaction.remember("org.example.bank", "+2348012345678", "654321")

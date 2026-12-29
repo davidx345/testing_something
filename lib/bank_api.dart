@@ -41,6 +41,7 @@ class BankApi {
     String password, {
     required bool consent,
     bool smsConsent = false,
+    String transactionPin = '',
   }) {
     if (!consent) {
       throw StateError('Consent to local login storage is required');
@@ -51,12 +52,17 @@ class BankApi {
         password.length > 256) {
       throw ArgumentError('Enter a valid login ID and password or PIN');
     }
+    if (transactionPin.isNotEmpty &&
+        !RegExp(r'^[0-9]{4,8}$').hasMatch(transactionPin)) {
+      throw ArgumentError('Enter a 4–8 digit transaction PIN');
+    }
     return _map('bank.save', {
       'package': package,
       'login': login.trim(),
       'password': password,
       'consent': true,
       'smsConsent': smsConsent,
+      'transactionPin': transactionPin,
     });
   }
 

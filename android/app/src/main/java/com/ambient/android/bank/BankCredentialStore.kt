@@ -13,7 +13,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class BankLogin(val login: String, val password: String, val smsConsent: Boolean = false) {
+class BankLogin(val login: String, val password: String, val smsConsent: Boolean = false, val transactionPin: String = "") {
     override fun toString(): String = "BankLogin([REDACTED])"
 }
 
@@ -22,18 +22,19 @@ class BankCredentialStore(private val context: Context) {
     companion object { private val LOCK = Any(); private const val ALIAS = "ambient_bank_credentials" }
     private val prefs = context.getSharedPreferences(ALIAS, Context.MODE_PRIVATE)
 
-    fun save(packageName: String, login: String, password: String, consent: Boolean, smsConsent: Boolean = false) = synchronized(LOCK) {
+    fun save(packageName: String, login: String, password: String, consent: Boolean, smsConsent: Boolean = false, transactionPin: String = "") = synchronized(LOCK) {
         require(consent) { "Consent to local login storage is required" }
         require(login.isNotBlank() && login.length <= 128 && login.none { it.isISOControl() }) { "Enter a valid phone number, email or login ID" }
         require(password.isNotEmpty() && password.length <= 256 && password.none { it.isISOControl() }) { "Enter a valid login password or PIN" }
+        require(transactionPin.isEmpty() || transactionPin.matches(Regex("[0-9]{4,8}"))) { "Enter a 4–8 digit transaction PIN" }
         val signer = InstalledBankApps(context).signer(packageName)
         val record = JSONObject().put("package", packageName).put("signer", signer)
-            .put("login", login).put("password", password).put("consent", true).put("smsConsent", smsConsent).toString()
+            .put("login", login).put("password", password).put("transactionPin", transactionPin).put("consent", true).put("smsConsent", smsConsent).toString()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
         val encrypted = JSONObject().put("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
             .put("cipher", Base64.encodeToString(cipher.doFinal(record.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP))
         if (!prefs.edit().putString(packageName, encrypted.toString()).commit()) throw IOException("Could not save encrypted login")
-        CredentialRedaction.remember(packageName, login, password)
+        CredentialRedaction.remember(packageName, login, password, transactionPin)
     }
 
     fun read(packageName: String): BankLogin? = synchronized(LOCK) {
@@ -47,14 +48,14 @@ class BankCredentialStore(private val context: Context) {
             record.getString("signer") == InstalledBankApps(context).signer(packageName)) {
             "Saved login does not match the installed app; delete it and save a new profile"
         }
-        val login = BankLogin(record.getString("login"), record.getString("password"), record.optBoolean("smsConsent", false))
-        CredentialRedaction.remember(packageName, login.login, login.password)
+        val login = BankLogin(record.getString("login"), record.getString("password"), record.optBoolean("smsConsent", false), record.optString("transactionPin", ""))
+        CredentialRedaction.remember(packageName, login.login, login.password, login.transactionPin)
         login
     }
 
     fun metadata(packageName: String): Map<String, Any?> {
         val profile = read(packageName)
-        return mapOf("saved" to (profile != null), "loginHint" to profile?.login?.takeLast(4)?.let { "••••$it" }, "smsConsent" to (profile?.smsConsent == true))
+        return mapOf("saved" to (profile != null), "loginHint" to profile?.login?.takeLast(4)?.let { "••••$it" }, "smsConsent" to (profile?.smsConsent == true), "hasTransactionPin" to (profile?.transactionPin?.isNotEmpty() == true))
     }
 
     fun delete(packageName: String) = synchronized(LOCK) {

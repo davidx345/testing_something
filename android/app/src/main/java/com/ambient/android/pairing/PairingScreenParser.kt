@@ -21,6 +21,12 @@ object PairingScreenParser {
         val viewId: String?,
         val className: String? = null,
         val depth: Int = 0,
+        val checked: Boolean? = null,
+        val checkable: Boolean = false,
+        val enabled: Boolean = true,
+        val stateDescription: String? = null,
+        val windowId: Int = 0,
+        val path: String = "",
     )
 
     /** What the pairing dialog advertises. Any element may be `null` when not present/parsed. */
@@ -64,7 +70,8 @@ object PairingScreenParser {
      * that is handed back to Dart on failure: the dump is diagnostic, the code is a secret.
      */
     fun redactStandaloneSixDigit(text: String?): String =
-        text?.replace(SIX_DIGIT, "******") ?: ""
+        text?.replace(SIX_DIGIT, "******")
+            ?.replace(Regex("(?<!\\d)\\d{3}[\\s-]+\\d{3}(?!\\d)"), "******") ?: ""
 
     // ---------------------------------------------------------------- navigation helpers
 
@@ -95,7 +102,9 @@ object PairingScreenParser {
 
     /** True when a node looks like a switch/toggle that is currently ON. */
     fun isSwitchOn(node: PairingNode): Boolean =
-        node.text?.contains("switch on", ignoreCase = true) == true || node.text?.trim() == "ON"
+        node.checked == true || (node.checked == null &&
+            (node.stateDescription?.equals("on", true) == true ||
+                node.text?.contains("switch on", ignoreCase = true) == true || node.text?.trim() == "ON"))
 
     /** Host (IPv4) advertised by the pairing dialog; resourceId matches win over free text. */
     fun parseHost(nodes: List<PairingNode>): String? {
@@ -120,12 +129,14 @@ object PairingScreenParser {
      * then label proximity ("Pairing port" cell -> sibling/next value). Never a default value.
      */
     fun parsePairingPort(nodes: List<PairingNode>): Int? {
+        val endpoints = nodes.mapNotNull { IP_PORT.find(it.text.orEmpty())?.groupValues?.get(2)?.let(::portOrNull) }.distinct()
+        if (endpoints.size == 1) return endpoints.single()
         findNodeByResourceId(nodes, "wifi_pairing_port", "pairing_port", "pair_device_port")?.let { node ->
             portOrNull(node.text)?.let { return it }
             findPortNear(nodes, nodes.indexOf(node))?.let { return it }
         }
-        nodes.forEach { node ->
-            IP_PORT.find(node.text ?: "")?.groupValues?.get(2)?.let { return portOrNull(it) }
+        findNodeByResourceId(nodes, "wifi_pairing_ip", "pairing_ip")?.text?.let {
+            IP_PORT.find(it)?.groupValues?.get(2)?.let { value -> return portOrNull(value) }
         }
         findLabeledPort(nodes, listOf("pairing port", "pairing code port"))?.let { return it }
         return null
@@ -135,8 +146,11 @@ object PairingScreenParser {
      * Parse the pairing dialog. Every field is independent: a missing code does not erase a parsed
      * host/port, and an unparsed field stays `null` so the UI can fall back to manual entry.
      */
-    fun parsePairingDialog(nodes: List<PairingNode>): PairingCredentials =
-        PairingCredentials(host = parseHost(nodes), pairingPort = parsePairingPort(nodes), code = parseCode(nodes))
+    fun parsePairingDialog(nodes: List<PairingNode>): PairingCredentials {
+        val windows = nodes.groupBy { it.windowId }.values.filter { parseCode(it) != null }
+        val scope = if (windows.size == 1) windows.single() else nodes
+        return PairingCredentials(host = parseHost(scope), pairingPort = parsePairingPort(scope), code = parseCode(scope))
+    }
 
     /**
      * 6-digit pairing code. Only a value that is genuinely on screen is returned:
@@ -145,6 +159,34 @@ object PairingScreenParser {
      *  3. any standalone 6-digit text that is not a port-like / version-like value.
      */
     fun parseCode(nodes: List<PairingNode>): String? {
+        val dialogContext = nodes.any { node ->
+            val text = node.text.orEmpty()
+            text.matches(Regex("pair with device|pair device", RegexOption.IGNORE_CASE)) ||
+                text.contains("pairing code", true) && !text.contains("pair device with", true) ||
+                node.viewId?.contains("pairing_code", true) == true && !text.contains("pair device with", true)
+        }
+        if (!dialogContext) return null
+        fun code(text: String?): String? {
+            val raw = text?.trim().orEmpty()
+            if (raw.matches(Regex("[0-9][0-9\\s-]{4,12}[0-9]"))) {
+                return raw.filter(Char::isDigit).takeIf { it.length == 6 }
+            }
+            if (raw.contains("pairing code", true)) {
+                val labelledCode = Regex("(?i)pairing code\\s*[:：]?\\s*([0-9][0-9\\s-]{4,12}[0-9])").find(raw)
+                    ?.groupValues?.get(1)?.filter(Char::isDigit)?.takeIf { it.length == 6 }
+                return labelledCode ?: SIX_DIGIT.find(raw)?.value
+            }
+            return null
+        }
+        val labelled = nodes.mapNotNull { code(it.text) }.distinct()
+        if (labelled.size == 1) return labelled.single()
+        if (labelled.size > 1) return null
+        val codeLabel = nodes.indexOfFirst { it.text?.contains("pairing code", true) == true &&
+            it.text?.contains("pair device with", true) != true }
+        if (codeLabel >= 0) {
+            val groups = nodes.drop(codeLabel + 1).take(4).mapNotNull { it.text?.trim()?.takeIf(String::isNotBlank) }.take(2)
+            if (groups.size == 2 && groups.all { it.matches(Regex("[0-9]{3}")) }) return groups.joinToString("")
+        }
         findNodeByResourceId(nodes, "wifi_pairing_code", "pairing_code", "pair_code")?.let { node ->
             SIX_DIGIT.find(node.text ?: "")?.value?.let { return it }
             findCodeNear(nodes, nodes.indexOf(node))?.let { return it }
@@ -155,7 +197,7 @@ object PairingScreenParser {
             val text = node.text ?: return@mapNotNull null
             if (IP_PORT.containsMatchIn(text)) return@mapNotNull null
             SIX_DIGIT.find(text)?.value
-        }.firstOrNull()
+        }.distinct().toList().singleOrNull()
     }
 
     /**
@@ -189,6 +231,7 @@ object PairingScreenParser {
         for (next in (index + 1) until nodes.size) {
             val candidate = nodes[next]
             if (candidate.depth < depth) break
+            if (candidate.text?.trim()?.matches(Regex("[0-9]{6}")) == true) continue
             portOrNull(candidate.text)?.let { return it }
         }
         return null
@@ -211,7 +254,10 @@ object PairingScreenParser {
             val text = (node.text ?: "").lowercase()
             if (labels.none { it.isNotEmpty() && text.contains(it) }) return@forEach
             IP_PORT.find(node.text ?: "")?.groupValues?.get(2)?.let { portOrNull(it)?.let { value -> return value } }
-            Regex("(\\d{2,5})").find(node.text ?: "")?.groupValues?.get(1)?.let { portOrNull(it)?.let { value -> return value } }
+            if (!IPV4.containsMatchIn(node.text.orEmpty())) {
+                Regex("(?<![0-9])([0-9]{1,5})(?![0-9])").find(node.text.orEmpty())?.groupValues?.get(1)?.let { portOrNull(it)?.let { value -> return value } }
+            }
+            findPortNear(nodes, nodes.indexOf(node))?.let { return it }
         }
         return null
     }

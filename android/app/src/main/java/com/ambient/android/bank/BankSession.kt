@@ -25,6 +25,59 @@ class BankSession(private val context: Context, private val accessibility: Displ
         private set
     val activeDisplayId: Int? get() = displayId.takeIf { active && activeGeneration == generation.get() }
     val sessionVersion: Int get() = generation.get()
+    internal data class PaymentFrame(val text: String, val fields: List<TransferField>, val buttons: Map<String, String>,
+        val names: List<String>, val nodes: Map<String, AccessibilityNodeInfo>) { override fun toString() = "PaymentFrame([LOCAL])" }
+    internal fun paymentFrame(): PaymentFrame {
+        val observed = snapshot()
+        val text = observed.nodes.values.filter { !it.isEditable && !it.isPassword }.mapNotNull {
+            it.text?.toString()?.takeIf(String::isNotBlank) ?: it.contentDescription?.toString()?.takeIf(String::isNotBlank)
+        }.joinToString("\n")
+        val named = observed.nodes.values.filter { !it.isEditable && !it.isPassword }
+        val explicit = named.filter { Regex("recipient_?name|beneficiary_?name|receiver_?name|payee_?name", RegexOption.IGNORE_CASE).containsMatchIn(it.viewIdResourceName.orEmpty()) }
+        val names = (if (explicit.isEmpty()) named.filter { Regex("account_?name", RegexOption.IGNORE_CASE).containsMatchIn(it.viewIdResourceName.orEmpty()) } else explicit)
+            .mapNotNull { it.text?.toString()?.takeIf(String::isNotBlank) }
+        return PaymentFrame(text, observed.fields.map {
+            val node = checkNotNull(observed.nodes[it.key])
+            TransferField(it.key, node.viewIdResourceName.orEmpty(), it.label, node.text?.toString().orEmpty(), it.inputType, it.password)
+        }, observed.buttons, if (names.isEmpty()) TransferUiPolicy.recipientNames(text) else names, observed.nodes)
+    }
+    internal fun paymentInput(field: TransferField, value: String): Boolean {
+        val observed = paymentFrame()
+        val fresh = observed.fields.singleOrNull { it.key == field.key && it.label == field.label } ?: return false
+        val node = checkNotNull(observed.nodes[fresh.key])
+        if (TransferUiPolicy.sameValue(value, fresh.value)) return true
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) }
+        val accepted = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (!accepted && BankKeyboardInput.type(packageName, checkNotNull(activeDisplayId), node, value) != KeyboardResult.VERIFIED) return false
+        return paymentFrame().fields.any { it.key == field.key && TransferUiPolicy.sameValue(value, it.value) }
+    }
+    internal fun paymentPin(field: TransferField, value: String, allowed: () -> Boolean): Boolean {
+        val observed = paymentFrame()
+        if (!TransferUiPolicy.isTransactionPin(observed.text) || observed.fields.none { it.key == field.key && it.label == field.label }) return false
+        val node = observed.nodes[field.key] ?: return false
+        if (!allowed()) return false
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) }
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args) ||
+            BankKeyboardInput.type(packageName, checkNotNull(activeDisplayId), node, value) == KeyboardResult.VERIFIED
+    }
+    internal fun paymentClick(key: String): Boolean = paymentFrame().nodes[key]?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+    internal fun paymentClickVerified(key: String, verify: (PaymentFrame) -> Boolean): Boolean {
+        val fresh = paymentFrame()
+        val node = fresh.nodes[key] ?: return false
+        if (!verify(fresh)) return false
+        return node.performAction(AccessibilityNodeInfo.ACTION_CLICK) ||
+            verify(paymentFrame()) && accessibility.tapNodeAndWait(checkNotNull(activeDisplayId), android.graphics.Rect().also(node::getBoundsInScreen))
+    }
+    internal fun keypad(value: String, allowed: () -> Boolean, screen: (PaymentFrame) -> Boolean): Boolean {
+        for (digit in value) {
+            if (!allowed()) return false
+            val fresh = paymentFrame()
+            if (!screen(fresh)) return false
+            val key = BankKeypadPolicy.digits(fresh.buttons)?.get(digit) ?: return false
+            if (!paymentClickVerified(key) { allowed() && screen(it) && BankKeypadPolicy.digits(it.buttons)?.get(digit) == key }) return false
+        }
+        return allowed()
+    }
 
     fun invalidate() { active = false; generation.incrementAndGet() }
     fun start(): Map<String, Any?> {
@@ -37,13 +90,14 @@ class BankSession(private val context: Context, private val accessibility: Displ
         try {
             val created = manager.createVirtualDisplay(720, 1280, 320)
             handle = created; displayId = created.displayId
+            check(expected == generation.get()) { "Bank test cancelled before launch" }
             val launched = manager.launchOnDisplay(packageName, created.displayId)
             check(launched is LaunchResult.Success) { (launched as? LaunchResult.Failure)?.reason ?: "Bank launch failed" }
             check(expected == generation.get()) { "Bank test cancelled" }
             activeGeneration = expected
             active = true
             return mapOf("displayId" to created.displayId, "package" to packageName, "opened" to true)
-        } catch (exception: Exception) { stop(); throw exception }
+        } catch (exception: Exception) { resultLines(false, null, 0).forEach(ProbeLog::info); stop(); throw exception }
     }
 
     private data class Snapshot(val fields: List<LoginField>, val nodes: Map<String, AccessibilityNodeInfo>,
@@ -85,6 +139,32 @@ class BankSession(private val context: Context, private val accessibility: Displ
         }
         visit(root, "0", 0)
         check(visited.size < 500) { "Bank screen is too large to inspect safely" }
+        // Some banks put labels in a child TextView and the click action on its parent.
+        val paths = nodes.entries.associateBy { it.key.substringAfter("|path:") }
+        for ((key, child) in nodes) {
+            if (child.isEditable || child.isPassword) continue
+            val rawLabel = child.text?.toString()?.trim().orEmpty()
+            if (rawLabel.isBlank()) continue
+            var path = key.substringAfter("|path:")
+            for (depth in 0 until 8) {
+                if (!path.contains('.')) break
+                path = path.substringBeforeLast('.')
+                val parent = paths[path] ?: continue
+                if (parent.value.isClickable && parent.value.isEnabled) {
+                    if (!buttons[parent.key].isNullOrBlank()) break
+                    val labelsInParent = paths.filterKeys { it.startsWith(path + ".") }.values
+                        .filter { !it.value.isEditable && !it.value.isPassword }.mapNotNull {
+                            it.value.text?.toString()?.trim()?.takeIf(String::isNotBlank)
+                        }.distinct()
+                    if (labelsInParent.singleOrNull() == rawLabel ||
+                        rawLabel.matches(Regex("[0-9]")) && labelsInParent.count { it.matches(Regex("[0-9]")) } == 1 &&
+                        labelsInParent.all { it == rawLabel || it.matches(Regex("[a-zA-Z]{1,4}")) }) {
+                        buttons[parent.key] = CredentialRedaction.redact(packageName, rawLabel)
+                    }
+                    break
+                }
+            }
+        }
         val text = labels.joinToString("\n")
         val fingerprint = "$packageName|$id|${generation.get()}|$text|$fields|$buttons"
         val token = MessageDigest.getInstance("SHA-256").digest(fingerprint.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -118,7 +198,7 @@ class BankSession(private val context: Context, private val accessibility: Displ
         check(OtpScreenPolicy.plan(before.text, before.fields, before.buttons) == null) { "Login credentials cannot be used for an OTP challenge" }
         val plan = checkNotNull(LoginScreenPolicy.plan(before.text, before.fields, before.buttons)) { "This screen is not eligible for login autofill" }
         val profile = checkNotNull(BankCredentialStore(context).read(packageName)) { "Save a login profile first" }
-        CredentialRedaction.remember(packageName, profile.login, profile.password)
+        CredentialRedaction.remember(packageName, profile.login, profile.password, profile.transactionPin)
         var filled = 0
         for ((key, value) in listOfNotNull(plan.loginKey?.let { it to profile.login }, plan.passwordKey?.let { it to profile.password })) {
             val fresh = snapshot()

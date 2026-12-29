@@ -19,7 +19,7 @@ Future<bool> ensurePlannerKey(
           mainAxisSize: MainAxisSize.min,
           children: [
             const Text(
-              'Task planning sends your task and redacted bank controls to OpenAI. Saved login details and OTPs stay on this phone.',
+              'Task planning sends your request and redacted bank controls to OpenAI. Saved login details, transaction PINs and OTPs stay on this phone.',
             ),
             TextField(
               onChanged: (value) => entered = value,

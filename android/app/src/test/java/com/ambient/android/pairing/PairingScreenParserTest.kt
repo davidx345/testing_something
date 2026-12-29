@@ -13,6 +13,52 @@ import org.junit.Test
  * mirror what an AccessibilityNodeInfo tree looks like on AOSP and HyperOS.
  */
 class PairingScreenParserTest {
+    @Test fun resourceCodeWithoutTitleIsSupported() {
+        assertEquals("123456", PairingScreenParser.parseCode(listOf(
+            PairingNode("123456", "android:id/pairing_code"))))
+    }
+    @Test fun labelledPortReadsSiblingWithoutResourceId() {
+        assertEquals(43219, PairingScreenParser.parsePairingPort(listOf(
+            PairingNode("Pairing port", null, depth = 2), PairingNode("43219", null, depth = 2))))
+    }
+    @Test fun codeIsNeverMisreadAsNumericPort() {
+        assertNull(PairingScreenParser.parsePairingPort(listOf(
+            PairingNode("Pairing port", null), PairingNode("000123", null))))
+    }
+    @Test fun sixDigitPairedDeviceNameIsNotPairingCode() {
+        assertNull(PairingScreenParser.parseCode(listOf(
+            PairingNode("Pair device with pairing code", null), PairingNode("123456", null))))
+    }
+    @Test fun separateThreeDigitCodeGroupsAreJoined() {
+        assertEquals("123456", PairingScreenParser.parseCode(listOf(PairingNode("Pairing code", null),
+            PairingNode("123", null), PairingNode("456", null))))
+    }
+    @Test fun portLabelBetweenGroupsPreventsJoining() {
+        assertNull(PairingScreenParser.parseCode(listOf(PairingNode("Pairing code", null),
+            PairingNode("123", null), PairingNode("Port", null), PairingNode("456", null))))
+    }
+    @Test fun groupedCodeIsReadAndRedacted() {
+        val nodes = listOf(PairingNode("Pairing code", null), PairingNode("123 456", null), PairingNode("10.0.0.2:45123", null))
+        assertEquals("123456", PairingScreenParser.parseCode(nodes))
+        assertFalse(PairingScreenParser.redactStandaloneSixDigit("Code: 123 456").contains("123"))
+    }
+    @Test fun popupWindowWinsOverConnectionWindow() {
+        val nodes = listOf(PairingNode("10.0.0.2:43100", null, windowId = 1),
+            PairingNode("Pair with device", null, windowId = 2),
+            PairingNode("123456", null, windowId = 2),
+            PairingNode("10.0.0.2:45123", null, windowId = 2))
+        assertEquals(45123, PairingScreenParser.parsePairingDialog(nodes).pairingPort)
+    }
+    @Test fun ambiguousCodesNeverChooseFirst() {
+        assertNull(PairingScreenParser.parseCode(listOf(PairingNode("123456", null), PairingNode("234567", null))))
+    }
+    @Test fun badEndpointPortDoesNotBecomePairingPort() {
+        assertNull(PairingScreenParser.parsePairingPort(listOf(PairingNode("10.0.0.2:99999", null))))
+    }
+    @Test fun textCodePrecedesUnrelatedResourceValue() {
+        assertEquals("123456", PairingScreenParser.parseCode(listOf(PairingNode("123456", null),
+            PairingNode("Pairing code", "android:id/pairing_code"))))
+    }
 
     private fun node(text: String?, viewId: String? = null, className: String = "android.widget.TextView", depth: Int = 3) =
         PairingNode(text, viewId, className, depth)

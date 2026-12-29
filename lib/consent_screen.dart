@@ -12,15 +12,19 @@ import 'trigger.dart';
 /// and the consent test assert against one source of truth, and so any edit is
 /// a single-line, reviewable change.
 const String consentDisclosure =
-    'Ambient needs to turn on Wireless debugging and pair with this phone so '
-    'your bank app can run on a private background screen while you keep using '
-    'your phone. If you choose to save login details, they stay encrypted on this '
+    'Ambient will open Settings and try to enable Developer options and Wireless '
+    'debugging, then pair with this phone. You must approve notifications and '
+    'enable Accessibility yourself. A phone security prompt may need your approval. '
+    'Ambient then tests your bank on a separate screen; some phones or bank apps '
+    'may reject it. If you choose to save login details and a transaction PIN, they stay encrypted on this '
     'device and are used automatically in the bank you selected when you start '
-    'its session. You approve OTP messages and protected payment requests. '
+    'its session. After you approve a specific transfer with Android authentication, '
+    'Ambient may enter the saved transaction PIN and submit it. You approve OTP messages '
+    'and any additional authentication required by the bank. '
     'If you enable AI, your task and redacted screen are sent to '
     'the AI provider. You can stop this anytime in Settings.';
 
-const String consentPrimaryLabel = 'Set up pairing automatically';
+const String consentPrimaryLabel = 'I consent & set up phone';
 const String consentSecondaryLabel = 'Manual setup (3 numbers)';
 
 /// Outcome of the consent gate.
@@ -91,13 +95,53 @@ class ConsentScreen extends StatefulWidget {
   State<ConsentScreen> createState() => _ConsentScreenState();
 }
 
-class _ConsentScreenState extends State<ConsentScreen> {
+class _ConsentScreenState extends State<ConsentScreen>
+    with WidgetsBindingObserver {
   late final PlatformApi _platform = widget.platform ?? PlatformApi();
   late final AdbSession _session = AdbSession(_platform, _onSessionChanged);
   AutopairFlow? _flow;
   AutopairState _state = const AutopairState();
   StreamSubscription<AutopairState>? _states;
   bool _running = false;
+  List<String> _probeLines = [];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed || _running || !_state.isFailed) {
+      return;
+    }
+    unawaited(() async {
+      if (_state.stage == AutopairStage.accessibility) {
+        for (var attempt = 0; attempt < 8; attempt++) {
+          if (!mounted || _running) return;
+          if (await _platform.accessibilityEnabled() == true) {
+            await _accept();
+            return;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+        }
+      } else if ((_state.error ?? '').contains('OWNER_CONFIRMATION') ||
+          (_state.error ?? '').contains('WIRELESS_DEBUGGING_NOT_ENABLED')) {
+        final setup = await _platform.call<Map<dynamic, dynamic>>(
+          'setup.status',
+        );
+        if (mounted &&
+            !_running &&
+            (setup?['developerEnabled'] == true &&
+                    _state.stage == AutopairStage.devOptions ||
+                setup?['wirelessEnabled'] == true &&
+                    _state.stage == AutopairStage.wirelessDebugging)) {
+          await _accept();
+        }
+      }
+    }());
+  }
 
   void _onSessionChanged() {
     if (mounted) setState(() {});
@@ -106,6 +150,13 @@ class _ConsentScreenState extends State<ConsentScreen> {
   /// The accept path: the only place work begins.
   Future<void> _accept() async {
     if (_running) return;
+    if (_session.connected && widget.onOpenBankSetup != null) {
+      widget.onOpenBankSetup!(_session);
+      return;
+    }
+    await _states?.cancel();
+    await _flow?.dispose();
+    if (!mounted) return;
     setState(() => _running = true);
     final flow = AutopairFlow(
       device: _platform,
@@ -129,11 +180,29 @@ class _ConsentScreenState extends State<ConsentScreen> {
               detectedConnectionPort: connectionPort,
             ),
           );
+          if (widget.onOpenBankSetup != null) {
+            widget.onOpenBankSetup!(_session);
+          } else {
+            final probe = await _platform.call<Map<dynamic, dynamic>>(
+              'probe.run',
+            );
+            if (mounted && _session.connected) {
+              setState(
+                () => _probeLines = (probe?['lines'] as List<dynamic>? ?? [])
+                    .whereType<String>()
+                    .toList(),
+              );
+            }
+          }
         case AutopairNeedsUser(:final instruction):
           setState(() => _state = _state.copyWith(instruction: instruction));
         case AutopairFailure():
           // The flow already published an error state; nothing to add.
           break;
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() => _probeLines = ['SETUP_OR_PROBE_FAILED: $error']);
       }
     } finally {
       if (mounted) setState(() => _running = false);
@@ -144,6 +213,7 @@ class _ConsentScreenState extends State<ConsentScreen> {
   Future<void> _decline() async {
     _flow?.cancelPending();
     await _flow?.abort();
+    if (_flow != null) await _platform.call<void>('service.stop');
     if (mounted) setState(() {});
   }
 
@@ -171,20 +241,12 @@ class _ConsentScreenState extends State<ConsentScreen> {
             const Text(consentDisclosure, style: TextStyle(fontSize: 16)),
             const SizedBox(height: 8),
             const Text(
-              'Android may ask you to enable Accessibility and Wireless debugging. '
-              'Ambient guides those steps and reads pairing details when your '
-              'phone exposes them; guided manual setup remains available.',
+              'After you enable Accessibility, Ambient navigates Settings automatically. '
+              'Approve a phone security prompt if Android asks. If the phone blocks a step, '
+              'Ambient names the exact control.',
               style: TextStyle(fontSize: 13),
             ),
             const SizedBox(height: 20),
-            if (widget.onOpenBankSetup != null)
-              FilledButton(
-                key: const Key('bank-setup'),
-                onPressed: _running
-                    ? null
-                    : () => widget.onOpenBankSetup!(_session),
-                child: const Text('I consent & choose my bank'),
-              ),
             FilledButton(
               key: const Key('consent-primary'),
               onPressed: _running ? null : _accept,
@@ -224,6 +286,7 @@ class _ConsentScreenState extends State<ConsentScreen> {
                 title: Text('Ambient is set up'),
                 subtitle: Text('SHELL_CONNECTED=true'),
               ),
+            if (_probeLines.isNotEmpty) SelectableText(_probeLines.join('\n')),
           ],
         ),
       ),
@@ -232,6 +295,7 @@ class _ConsentScreenState extends State<ConsentScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _states?.cancel();
     unawaited(_flow?.dispose());
     super.dispose();

@@ -7,17 +7,15 @@ import android.os.Build
 import android.provider.Settings
 
 /**
- * The one honest automation path for the two Settings toggles that Stage 2 cannot click.
+ * Optional managed-device provisioning helpers. Normal setup uses consented Accessibility navigation.
  *
  * Verified against android-35/android.jar:
  *   - DevicePolicyManager.setGlobalSetting(ComponentName, String, String)   [public API]
  *   - Settings.Global.DEVELOPMENT_SETTINGS_ENABLED                          [public constant]
  *   - Settings.Global.ADB_ENABLED                                           [public constant]
  *
- * An AccessibilityService clicking through Settings CANNOT enable Developer options
- * (the platform counts real input events on "Build number") and on HyperOS generally cannot
- * flip the first Wireless-debugging toggle either. A device owner can write those globals
- * directly, which is why this class exists.
+ * Accessibility setup verifies the seven-tap sequence and Wireless debugging on the actual phone.
+ * These helpers apply only when an administrator separately provisioned a managed device.
  *
  * This is NOT self-grantable. The user must provision the app once as device owner:
  *   adb shell dpm set-device-owner com.ambient.android/.AmbientDeviceAdminReceiver

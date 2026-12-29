@@ -7,6 +7,7 @@ import 'autopair_flow.dart';
 import 'bank_api.dart';
 import 'platform_api.dart';
 import 'planner_key_prompt.dart';
+import 'payment_api.dart';
 
 class BankSetupScreen extends StatefulWidget {
   const BankSetupScreen({
@@ -27,6 +28,7 @@ class _BankSetupScreenState extends State<BankSetupScreen>
   late final api = BankApi(widget.platform);
   final login = TextEditingController();
   final password = TextEditingController();
+  final transactionPin = TextEditingController();
   final search = TextEditingController();
   final task = TextEditingController();
   final otp = TextEditingController();
@@ -35,6 +37,9 @@ class _BankSetupScreenState extends State<BankSetupScreen>
   InstalledBankApp? selected;
   bool busy = false, saved = false, started = false, setupFailed = false;
   bool smsConsent = true;
+  bool hasTransactionPin = false;
+  bool paymentRunning = false;
+  Map<dynamic, dynamic>? paymentReview;
   bool otpCompleted = false, smsApprovalPending = false;
   bool waitingForAccessibility = false;
   bool cancelled = false;
@@ -55,7 +60,52 @@ class _BankSetupScreenState extends State<BankSetupScreen>
     WidgetsBinding.instance.addObserver(this);
     events = PlatformApi.eventStream.listen((dynamic value) {
       if (!mounted || value is! Map) return;
-      if (value['type'] == 'handoff') {
+      if (value['type'] == 'payment') {
+        final stage = value['status']?.toString() ?? 'TRANSFER_STATUS_UNKNOWN';
+        const terminal = {
+          'TRANSFER_SUCCESS_VERIFIED',
+          'TRANSFER_CANCELLED',
+          'TRANSFER_FAILED',
+          'TRANSFER_RESULT_UNKNOWN_CHECK_BANK_HISTORY',
+          'TRANSFER_UNSUPPORTED_BANK_STEP',
+          'TRANSFER_PLANNER_FAILED',
+          'TRANSFER_NOT_SUBMITTED',
+          'TRANSFER_BANK_REJECTED_PIN',
+        };
+        setState(() {
+          paymentRunning = !terminal.contains(stage);
+          started = paymentRunning;
+          status =
+              stage + (value['reason'] == null ? '' : ': ${value['reason']}');
+          if (value['lines'] is List) report = {'lines': value['lines']};
+          if (value['otpToken'] is String) {
+            report = {
+              'otpToken': value['otpToken'],
+              'otpPayment': value['otpPayment'],
+              'otpContext':
+                  paymentReview?.toString() ??
+                  'This authorized bank session requests an OTP.',
+            };
+          }
+        });
+        final challenge = value['otpToken'];
+        if (challenge is String && smsConsent && smsToken != challenge) {
+          smsToken = challenge;
+          unawaited(
+            widget.platform
+                .call<void>('otp.listen', {'token': challenge})
+                .catchError((Object error) {
+                  if (mounted) {
+                    setState(() => status = 'Provide the OTP here: $error');
+                  }
+                }),
+          );
+        }
+        append(stage);
+        for (final line in (value['lines'] as List<dynamic>? ?? [])) {
+          if (line is String) append(line);
+        }
+      } else if (value['type'] == 'handoff') {
         setState(() => handoff = value);
         observeSoon();
       } else if (value['type'] == 'otp') {
@@ -89,7 +139,14 @@ class _BankSetupScreenState extends State<BankSetupScreen>
         }
         if (line.startsWith('AGENT_') ||
             line.startsWith('HANDOFF_') ||
-            line.startsWith('SHELL_CONNECTED')) {
+            line.startsWith('SHELL_CONNECTED') ||
+            line.startsWith('AUTOPAIR') ||
+            line.startsWith('DEV_OPTIONS') ||
+            line.startsWith('WIRELESS_DEBUGGING') ||
+            line.startsWith('PAIRING_') ||
+            line.startsWith('CONNECTION_PORT') ||
+            line.startsWith('PAIR_OK') ||
+            line.startsWith('ACCESSIBILITY_WATCHDOG')) {
           append(line);
         }
       }
@@ -167,6 +224,7 @@ class _BankSetupScreenState extends State<BankSetupScreen>
   Future<void> choose(InstalledBankApp app) async {
     login.clear();
     password.clear();
+    transactionPin.clear();
     otp.clear();
     smsToken = null;
     loginAttempts = 0;
@@ -184,6 +242,7 @@ class _BankSetupScreenState extends State<BankSetupScreen>
         saved = metadata['saved'] == true;
         savedHint = metadata['loginHint'] as String?;
         smsConsent = !saved || metadata['smsConsent'] == true;
+        hasTransactionPin = metadata['hasTransactionPin'] == true;
         status = saved
             ? 'Encrypted login saved for ${app.name} ($savedHint).'
             : 'Enter the login details you normally use in ${app.name}.';
@@ -201,16 +260,19 @@ class _BankSetupScreenState extends State<BankSetupScreen>
       password.text,
       consent: true,
       smsConsent: smsConsent,
+      transactionPin: transactionPin.text,
     );
     login.clear();
     password.clear();
+    transactionPin.clear();
     if (!mounted || current != epoch || cancelled) return;
     setState(() {
       saved = true;
+      hasTransactionPin = metadata['hasTransactionPin'] == true;
       savedHint = metadata['loginHint'] as String?;
       status = 'Login encrypted on this device.';
     });
-    await setupPhone();
+    if (!widget.session.connected) await setupPhone();
   }
 
   Future<void> setupPhone() async {
@@ -220,7 +282,7 @@ class _BankSetupScreenState extends State<BankSetupScreen>
         setupFailed = false;
         status = 'Phone connected. Start the bank test.';
       });
-      if (saved && !started) await startTest();
+      // Bank operation begins after the owner authorizes a transfer, or explicitly starts a probe.
       return;
     }
     if (!await widget.platform.notifications()) {
@@ -229,8 +291,6 @@ class _BankSetupScreenState extends State<BankSetupScreen>
     if (!mounted || current != epoch || cancelled) return;
     waitingForAccessibility =
         await widget.platform.accessibilityEnabled() != true;
-    if (!mounted || current != epoch || cancelled) return;
-    await widget.platform.call<void>('setup.start');
     if (!mounted || current != epoch || cancelled) return;
     final attempt = AutopairFlow(
       device: widget.platform,
@@ -283,6 +343,7 @@ class _BankSetupScreenState extends State<BankSetupScreen>
     for (final line in (value['lines'] as List<dynamic>? ?? [])) {
       if (line is String) append(line);
     }
+    if (paymentRunning) return;
     final challenge = value['otpToken'];
     final stage = (value['fields'] as List<dynamic>? ?? []).join('|');
     if (challenge == null && otpCompleted && handoff != null) {
@@ -433,6 +494,7 @@ class _BankSetupScreenState extends State<BankSetupScreen>
       if (mounted) {
         setState(() {
           started = false;
+          paymentRunning = false;
           report = null;
           handoff = null;
           status = 'Test stopped.';
@@ -445,10 +507,13 @@ class _BankSetupScreenState extends State<BankSetupScreen>
     String title,
     Future<void> Function() callback, {
     bool enabled = true,
+    bool duringPayment = false,
   }) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 4),
     child: OutlinedButton(
-      onPressed: busy || !enabled ? null : () => run(callback),
+      onPressed: busy || !enabled || paymentRunning && !duringPayment
+          ? null
+          : () => run(callback),
       child: Text(title),
     ),
   );
@@ -541,15 +606,30 @@ class _BankSetupScreenState extends State<BankSetupScreen>
                 labelText: 'Login password / PIN',
               ),
             ),
+            TextField(
+              controller: transactionPin,
+              enabled: !busy && !started,
+              obscureText: true,
+              keyboardType: TextInputType.number,
+              autocorrect: false,
+              enableSuggestions: false,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                labelText: 'Bank transaction PIN — encrypted on this phone',
+              ),
+            ),
             const Text(
-              'Saving these details authorizes encrypted local storage and automatic login in this selected bank when you start its session.',
+              'Save login and transaction PIN encrypted on this phone. The transaction PIN is used only for a specific transfer approved with Android authentication.',
             ),
             action(
-              saved ? 'Update encrypted login' : 'Save login & set up phone',
+              saved
+                  ? 'Update encrypted details'
+                  : 'Save encrypted bank details',
               saveAndSetup,
               enabled:
                   login.text.trim().isNotEmpty &&
                   password.text.isNotEmpty &&
+                  RegExp(r'^[0-9]{4,8}$').hasMatch(transactionPin.text) &&
                   !started,
             ),
             CheckboxListTile(
@@ -561,6 +641,61 @@ class _BankSetupScreenState extends State<BankSetupScreen>
                 'Offer SMS OTP entry with Android’s one-message approval.',
               ),
             ),
+            if (saved && hasTransactionPin) ...[
+              TextField(
+                controller: task,
+                decoration: const InputDecoration(
+                  labelText: 'Transfer request — include amount, bank, account and recipient name',
+                ),
+              ),
+              if (paymentReview != null)
+                Text(
+                  'NGN ${paymentReview!['amount']} to ${paymentReview!['name']} · ${paymentReview!['bank']} · ${paymentReview!['account']}',
+                ),
+              action('Authorize transfer with my phone', () async {
+                if (!await ensurePlannerKey(context, widget.platform) ||
+                    !mounted ||
+                    cancelled) {
+                  return;
+                }
+                final api = PaymentApi(widget.platform);
+                final review = await api.prepare(task.text.trim());
+                if (!mounted || !context.mounted || cancelled) return;
+                setState(() => paymentReview = review);
+                final approved = await showDialog<bool>(
+                  context: context,
+                  builder: (context) => AlertDialog(
+                    title: const Text('Authorize this transfer'),
+                    content: Text(
+                      'NGN ${review['amount']}\n${review['name']}\n${review['bank']}\n${review['account']}\nAndroid will check your biometric or phone screen lock. Ambient then operates the bank locally.',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(context, false),
+                        child: const Text('Cancel'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(context, true),
+                        child: const Text('Use phone authentication'),
+                      ),
+                    ],
+                  ),
+                );
+                if (approved != true || !mounted || cancelled) return;
+                final token = await api.authorize(review['id'] as String);
+                if (!mounted || cancelled) return;
+                setState(() {
+                  paymentRunning = true;
+                  status = 'Authorized. Ambient is operating the bank.';
+                });
+                try {
+                  await api.run(token);
+                } catch (_) {
+                  if (mounted) setState(() => paymentRunning = false);
+                  rethrow;
+                }
+              }, enabled: hasTransactionPin && widget.session.connected),
+            ],
             if (saved)
               action('Finish phone setup', setupPhone, enabled: !started),
             if (setupFailed)
@@ -600,58 +735,61 @@ class _BankSetupScreenState extends State<BankSetupScreen>
                   otp.clear();
                   otpCompleted = response['entered'] == true;
                   observeSoon();
-                }),
+                }, duringPayment: true),
                 if (smsConsent && report?['otpPayment'] == true)
                   action('Approve bank request & use SMS OTP', () async {
                     await widget.platform.call<void>('otp.listen', {
                       'token': report!['otpToken'],
                       'confirmed': true,
                     });
-                  }),
+                  }, duringPayment: true),
                 if (smsConsent)
                   action('Approve one OTP SMS', () async {
                     await widget.platform.call<void>('otp.approveSms');
-                  }),
+                  }, duringPayment: true),
               ],
               action(
                 'Fill saved login',
                 fill,
                 enabled: saved && report?['canFill'] == true,
               ),
-              TextField(
-                controller: task,
-                decoration: const InputDecoration(
-                  labelText: 'Test task — do not include PIN or OTP',
+              if (!hasTransactionPin)
+                TextField(
+                  controller: task,
+                  decoration: const InputDecoration(
+                    labelText: 'Test task — do not include PIN or OTP',
+                  ),
                 ),
-              ),
-              action(
-                'Run test task',
-                () async {
-                  final text = task.text.trim();
-                  if (text.isEmpty || text.length > 2000) {
-                    throw ArgumentError('Describe a test task');
-                  }
-                  if (!await ensurePlannerKey(context, widget.platform)) {
-                    if (mounted) {
-                      setState(
-                        () => status = 'A test key is needed for automatic task planning. Login and OTP tests remain available.',
-                      );
+              if (!hasTransactionPin)
+                action(
+                  'Run test task',
+                  () async {
+                    final text = task.text.trim();
+                    if (text.isEmpty || text.length > 2000) {
+                      throw ArgumentError('Describe a test task');
                     }
-                    return;
-                  }
-                  if (!mounted || cancelled) return;
-                  await widget.platform.call<void>('agent.run', {'task': text});
-                  setState(
-                    () => status =
-                        'Task started. Review any bank handoff before payment.',
-                  );
-                },
-                enabled: (report?['lines'] as List<dynamic>? ?? []).any(
-                  (line) =>
-                      line is String &&
-                      line.startsWith('RESULT TREE_READABLE=true'),
+                    if (!await ensurePlannerKey(context, widget.platform)) {
+                      if (mounted) {
+                        setState(
+                          () => status = 'A test key is needed for automatic task planning. Login and OTP tests remain available.',
+                        );
+                      }
+                      return;
+                    }
+                    if (!mounted || cancelled) return;
+                    await widget.platform.call<void>('agent.run', {
+                      'task': text,
+                    });
+                    setState(
+                      () => status = 'Task started. Review any bank handoff before payment.',
+                    );
+                  },
+                  enabled: (report?['lines'] as List<dynamic>? ?? []).any(
+                    (line) =>
+                        line is String &&
+                        line.startsWith('RESULT TREE_READABLE=true'),
+                  ),
                 ),
-              ),
             ],
             action('Open bank to continue manually', () async {
               await widget.platform.call<void>('bank.open');
@@ -715,7 +853,14 @@ class _BankSetupScreenState extends State<BankSetupScreen>
         unawaited(widget.platform.log('BANK_SERVICE_STOP_FAILED'));
       }),
     );
-    for (final controller in [login, password, search, task, otp]) {
+    for (final controller in [
+      login,
+      password,
+      transactionPin,
+      search,
+      task,
+      otp,
+    ]) {
       controller.dispose();
     }
     super.dispose();

@@ -1,4 +1,4 @@
-# Bank setup and local login test (0.6.0)
+# Bank setup and Android-authorized transfer test (0.6.1)
 
 Flutter remains the main app. The Kotlin platform plugin owns Accessibility, virtual displays,
 the foreground service, encrypted bank profiles and the planner/executor/handoff loop.
@@ -8,24 +8,27 @@ No Shizuku, executable adb binary, external-computer pairing fallback or Kotlin 
 ## Normal setup
 
 1. Install the debug APK on an ARM64 Android 13+ phone, open Ambient and read the disclosure.
-2. Tap **I consent & choose my bank**, select the installed bank app and enter its usual login
-   ID/phone/email and login password/PIN. **Save login & set up phone** explicitly authorizes
-   local encrypted storage and automatic login in this selected app when its session starts.
+2. Tap **I consent & set up phone**. Ambient starts setup before asking for bank credentials.
 3. Allow notifications and enable AmbientAccessibilityService in Android Settings. Sideloaded
    apps may need **App info → Allow restricted settings** first. Android controls these grants.
-4. Follow the displayed Developer options/Wireless debugging instructions. Keep the phone
-   unlocked and connected to Wi-Fi. Ambient uses on-device pairing, and reports connection
-   success only after a real shell round trip. An OEM-protected toggle may still need a tap.
-5. After a verified connection, the bank test starts automatically. Ambient creates a
-   720×1280 display, launches exactly the selected package and inspects its readable controls.
-   It fills recognized login fields and clicks a recognized Login/Sign in button. A recognized
-   phone-only login step may use Next/Continue. Submitted stages are not blindly replayed.
+4. Keep the phone unlocked on Wi-Fi. Ambient navigates About phone, performs the seven-tap
+   sequence, verifies developer mode, enables Wireless debugging using real switch state,
+   reads pairing details across Settings windows, pairs on 127.0.0.1, and verifies echo SHELL_OK.
+   A blocked step reports its exact control and a redacted Settings tree. Owner approvals remain explicit.
+5. After connection succeeds, select the bank and save login plus transaction PIN locally.
+   Describe a transfer with amount, destination bank, account and recipient name. Review it and
+   approve Android's authentication prompt. The native executor then launches the selected bank
+   on a 720×1280 display, attempts recognized login fields/keypads, fills authorized public fields,
+   verifies the bank details, and uses the saved transaction PIN locally. Unknown controls stop.
 6. If the bank requests an OTP, approve Android's one-message SMS consent prompt or provide
    the OTP in Ambient. SMS consent is optional. Payment OTP entry requires review/approval
-   of the bank request shown in Ambient. Payment confirmation remains guarded.
+   of the bank request shown in Ambient. An active transfer's OTP is bound to its owner-authenticated grant.
 7. Enter a test task without credentials or OTPs. If a planner key is missing, Ambient asks
    for an OpenAI API key and stores it encrypted. Task text and redacted controls go to OpenAI
-   for this test build; final offline AI is not implemented here. An API error is reported.
+   for this test build; the request parser uses numeric placeholders, and saved secrets stay native. Final offline AI is
+   not implemented here. An API error is reported. Android authentication grants are one-use and
+   expire after five minutes. A new matching bank receipt is required for success; uncertain
+   submissions leave a persistent hash that blocks automatic retries until the bank result is known.
 8. **Stop**, the persistent notification's **Stop**, or Accessibility revocation ends the
    session. **Delete saved login** stops the active session and removes that encrypted profile.
 

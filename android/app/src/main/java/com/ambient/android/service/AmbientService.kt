@@ -90,7 +90,7 @@ class AmbientService : Service() {
     @Volatile private var displayId = 0
     @Volatile private var bankPackage = ""
     @Volatile private var hadShell = false
-    private var setupMode = false
+    @Volatile private var setupMode = false
     private var wakeWord: WakeWordController? = null
     @Volatile private var wakeWordRequested = false
     private var handoffToken: String? = null
@@ -130,11 +130,34 @@ class AmbientService : Service() {
         )
         registerReceiver(revocation, IntentFilter(AmbientAccessibilityService.ACTION_ACCESS_REVOKED), RECEIVER_NOT_EXPORTED)
         worker.scheduleWithFixedDelay({
-            if (hadShell && !bridge.isConnected() && !destroyed) handler.post {
+            if (hadShell && !bridge.isConnected() && !setupMode && !destroyed) handler.post {
                 ProbeLog.warn("SHELL_DISCONNECTED; stopping Ambient")
                 stopSession()
             }
         }, 1, 1, TimeUnit.SECONDS)
+        worker.scheduleWithFixedDelay({
+            if (destroyed) return@scheduleWithFixedDelay
+            val connected = AmbientAccessibilityService.connected
+            try {
+                if (connected == null) {
+                    ProbeLog.warn("ACCESSIBILITY_WATCHDOG=DISCONNECTED")
+                    if (!setupMode) handler.post { if (!destroyed) stopSession() }
+                } else {
+                    connected.windows
+                    ProbeLog.info("ACCESSIBILITY_WATCHDOG=BOUND")
+                    if (!setupMode && bridge.isConnected()) {
+                        check(bridge.exec("echo AMBIENT_HEARTBEAT").lineSequence().any { it.trim() == "AMBIENT_HEARTBEAT" }) {
+                            "Shell heartbeat was not acknowledged"
+                        }
+                        ProbeLog.info("SHELL_HEARTBEAT_OK=true")
+                    }
+                }
+            } catch (error: Exception) {
+                ProbeLog.warn("ACCESSIBILITY_WATCHDOG=FAILED:" + error.javaClass.simpleName)
+                handler.post { if (!destroyed) stopSession() }
+            }
+            // Never re-enable revoked access. A foreground service/watchdog cannot override OEM killing.
+        }, 30, 30, TimeUnit.SECONDS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -156,7 +179,7 @@ class AmbientService : Service() {
             ProbeLog.info("SERVICE_STARTED MODE=${if (bridge.isConnected()) "VIRTUAL_DISPLAY" else "MAIN_SCREEN_ONLY"}")
         }
         when (action) {
-            ACTION_SHELL_CHANGED -> updateNotification()
+            ACTION_SHELL_CHANGED -> { hadShell = hadShell || bridge.isConnected(); updateNotification() }
             ACTION_WAKE_START -> startWakeWord()
             ACTION_CANCEL_TASK -> cancelRunningTask("user")
             ACTION_RUN -> {
@@ -190,6 +213,7 @@ class AmbientService : Service() {
 
     private fun startAgent(task: String, preferredDisplayId: Int = 0) {
         if (destroyed) return
+        if (com.ambient.android.bank.TransferExecutionState.active) { ProbeLog.warn("AGENT_BUSY_AUTHORIZED_TRANSFER"); return }
         val token = generation.incrementAndGet()
         loop?.close()
         try {
@@ -209,7 +233,7 @@ class AmbientService : Service() {
             val launch = if (selected != null) launcher.launchOnDisplay(selected, displayId) else launcher.launchFirstAvailable(displayId)
             bankPackage = (launch as? LaunchResult.Success)?.packageName.orEmpty()
             val reader = ScreenReader { accessibility.readTree(it) }
-            fun active() = !destroyed && token == generation.get()
+            fun active() = !destroyed && token == generation.get() && !com.ambient.android.bank.TransferExecutionState.active
             val device = object : AgentDevice {
                 override fun tap(displayId: Int, bounds: ScreenBounds): Boolean = active() && accessibility.tapNode(displayId, Rect(bounds.left, bounds.top, bounds.right, bounds.bottom))
                 override fun type(displayId: Int, viewId: String, text: String): Boolean = active() && accessibility.typeTextInto(displayId, viewId, text)

@@ -25,6 +25,10 @@ import com.ambient.android.bank.BankSession
 import com.ambient.android.bank.BankTargetStore
 import com.ambient.android.bank.InstalledBankApps
 import com.ambient.android.bank.SmsOtpConsent
+import com.ambient.android.bank.AuthorizedTransferRunner
+import com.ambient.android.bank.TransferTaskParser
+import com.ambient.android.bank.TransferGrants
+import com.ambient.android.bank.TransferDeviceAuth
 import com.ambient.android.display.AppLauncher
 import com.ambient.android.display.DeviceOwnerProvisioning
 import com.ambient.android.display.DisplayAccessibility
@@ -60,6 +64,15 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
     private lateinit var accessibility: DisplayAccessibility
     private lateinit var bank: BankSession
     private lateinit var sms: SmsOtpConsent
+    private lateinit var transfers: AuthorizedTransferRunner
+    private val transferGrants = TransferGrants { android.os.SystemClock.elapsedRealtime() }
+    private val transferAuth = TransferDeviceAuth()
+    private val paymentVersion = java.util.concurrent.atomic.AtomicInteger()
+    private fun cancelPayments() {
+        paymentVersion.incrementAndGet(); transferAuth.cancel()
+        if (::transfers.isInitialized) transfers.cancel()
+        transferGrants.clear()
+    }
     @Volatile private var setupRequested = false
     private lateinit var subscription: AutoCloseable
     private val worker = Executors.newSingleThreadExecutor()
@@ -97,6 +110,8 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
             else if (intent?.action == AmbientService.ACTION_TRIGGER_CANCELLED) emit(mapOf("type" to "triggerCancelled"))
             else if (intent?.action == AmbientAccessibilityService.ACTION_ACCESS_REVOKED) {
                 setupRequested = false
+                autoPair?.abort(true)
+                cancelPayments()
                 bank.invalidate(); sms.stop(); worker.execute { bank.stop() }
                 probeResult?.error("ACCESSIBILITY_REVOKED", "Accessibility access revoked", null); probeResult = null
                 probe.stop(); transport.close(); ProbeLog.warn("ACCESSIBILITY_REVOKED")
@@ -109,12 +124,31 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
         transport = DartAdbTransport(MethodChannel(binding.binaryMessenger, "ambient/shell"))
         accessibility = DisplayAccessibility { AmbientAccessibilityService.connected }
         bank = BankSession(context, accessibility, ShellBridge(context, transport))
+        transfers = AuthorizedTransferRunner(context, bank, accessibility, worker, transferGrants) {
+            if (it["status"] != "OTP_REQUIRED" && !transfers.running) main.post { sms.stop() }
+            emit(mapOf("type" to "payment") + it)
+        }
         sms = SmsOtpConsent(context, { activity }, { token, code, approved -> worker.execute {
-            try { val response = bank.submitOtp(token, code, approved); emit(mapOf("type" to "otp", "status" to if (response["entered"] == true) "OTP_ENTERED" else "OTP_INPUT_UNVERIFIED")) }
+            try {
+                if (transfers.restrictedOtp(token)) check(transfers.approveOtp(token)) { "Transfer OTP authorization expired" }
+                val response = bank.submitOtp(token, code, approved)
+                if (response["entered"] == true) transfers.otpEntered(token)
+                emit(mapOf("type" to "otp", "status" to if (response["entered"] == true) "OTP_ENTERED" else "OTP_INPUT_UNVERIFIED"))
+            }
             catch (error: Exception) { emit(mapOf("type" to "otp", "status" to "OTP_FAILED", "reason" to CredentialRedaction.redactAll(error.message.orEmpty()))) }
         } }, { status -> emit(mapOf("type" to "otp", "status" to status)) })
         probe = DisplayProbe(VirtualDisplayManager(context, accessibility, ShellBridge(context, transport)))
-        subscription = ProbeLog.subscribe { emit(mapOf("type" to "log", "line" to it)) }
+        subscription = ProbeLog.subscribe {
+            if (it == "SERVICE_STOPPED") {
+                setupRequested = false
+                autoPair?.abort(true)
+                cancelPayments()
+                bank.invalidate()
+                main.post { sms.stop() }
+                if (!worker.isShutdown) worker.execute { bank.stop() }
+            }
+            emit(mapOf("type" to "log", "line" to it))
+        }
         EventChannel(binding.binaryMessenger, "ambient/events").setStreamHandler(this)
         EventChannel(binding.binaryMessenger, "ambient/autopair").setStreamHandler(autoPairHandler)
         autoPair = AutoPairCoordinator(context).apply { setListener(::emitAutoPair) }
@@ -150,8 +184,12 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
         try {
             when (call.method) {
                 "accessibility.status" -> result.success(AmbientAccessibilityService.connected != null)
+                "setup.status" -> result.success(mapOf(
+                    "developerEnabled" to (Settings.Global.getInt(context.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1),
+                    "wirelessEnabled" to (Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1)))
                 "setup.start" -> {
-                    check(context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) { "Allow setup notifications first" }
+                    check(context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED &&
+                        context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) { "Allow setup notifications first" }
                     setupRequested = true
                     val intent = Intent(context, AmbientService::class.java).setAction(AmbientService.ACTION_SETUP)
                     if (AmbientService.isRunning) context.startService(intent) else context.startForegroundService(intent)
@@ -160,24 +198,28 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
                 "bank.apps" -> async(result) { InstalledBankApps(context).list() }
                 "bank.select" -> {
                     val pkg = requireNotNull(call.argument<String>("package"))
+                    cancelPayments()
                     bank.invalidate()
                     sms.stop()
                     async(result) { bank.stop(); BankTargetStore(context).select(pkg); BankCredentialStore(context).metadata(pkg) }
                 }
                 "bank.save" -> {
+                    cancelPayments()
                     val pkg = requireNotNull(call.argument<String>("package"))
                     val login = requireNotNull(call.argument<String>("login"))
                     val password = requireNotNull(call.argument<String>("password"))
                     val consent = call.argument<Boolean>("consent") == true
                     val smsConsent = call.argument<Boolean>("smsConsent") == true
+                    val transactionPin = call.argument<String>("transactionPin").orEmpty()
                     async(result) {
                         check(BankTargetStore(context).selected() == pkg) { "Select this bank app first" }
-                        BankCredentialStore(context).save(pkg, login, password, consent, smsConsent)
+                        BankCredentialStore(context).save(pkg, login, password, consent, smsConsent, transactionPin)
                         BankCredentialStore(context).metadata(pkg)
                     }
                 }
                 "bank.delete" -> {
                     val pkg = requireNotNull(call.argument<String>("package"))
+                    cancelPayments()
                     bank.invalidate()
                     sms.stop()
                     setupRequested = false
@@ -186,23 +228,55 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
                     async(result) { bank.stop(); BankCredentialStore(context).delete(pkg); null }
                 }
                 "bank.start" -> {
+                    check(!transfers.running) { "An authorized transfer is running" }
                     check(transport.connected && AmbientAccessibilityService.connected != null) { "Complete phone pairing and enable Accessibility first" }
                     check(context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED && context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) { "Allow Ambient notifications first" }
                     if (!AmbientService.isRunning) context.startForegroundService(Intent(context, AmbientService::class.java).setAction(AmbientService.ACTION_START))
                     async(result) { bank.start() }
                 }
                 "bank.inspect" -> async(result) { bank.inspect() }
+                "payment.prepare" -> {
+                    check(!transfers.running) { "A transfer is already running" }
+                    val task = requireNotNull(call.argument<String>("task"))
+                    val expected = paymentVersion.get()
+                    async(result) {
+                        val request = TransferTaskParser(context).prepare(task)
+                        check(expected == paymentVersion.get()) { "Transfer preparation cancelled" }
+                        transferGrants.prepare(request); request.review()
+                    }
+                }
+                "payment.authorize" -> {
+                    val id = requireNotNull(call.argument<String>("id"))
+                    val request = transferGrants.request(id)
+                    transferAuth.authenticate(checkNotNull(activity), request, result) {
+                        check(BankTargetStore(context).selected() == request.packageName) { "Selected bank changed" }
+                        transferGrants.approve(id)
+                    }
+                }
+                "payment.run" -> {
+                    check(transport.connected && AmbientAccessibilityService.connected != null) { "Finish automatic phone setup first" }
+                    check(context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) { "Allow Ambient notifications" }
+                    if (AmbientService.isRunning) {
+                        context.startService(Intent(context, AmbientService::class.java).setAction(AmbientService.ACTION_CANCEL_TASK))
+                        context.startService(Intent(context, AmbientService::class.java).setAction(AmbientService.ACTION_WAKE_STOP))
+                    } else context.startForegroundService(Intent(context, AmbientService::class.java).setAction(AmbientService.ACTION_START))
+                    transfers.start(requireNotNull(call.argument<String>("token"))); result.success(null)
+                }
+                "payment.cancel" -> { cancelPayments(); sms.stop(); result.success(null) }
                 "otp.listen" -> {
                     val token = requireNotNull(call.argument<String>("token"))
                     val approved = call.argument<Boolean>("confirmed") == true
                     val expected = bank.sessionVersion
                     worker.execute {
                         try {
-                            val pkg = bank.verifyOtpChallenge(token, approved)
+                            val permitted = if (transfers.restrictedOtp(token)) transfers.approveOtp(token) else approved
+                            check(!transfers.restrictedOtp(token) || permitted) { "Transfer OTP authorization expired" }
+                            val pkg = bank.verifyOtpChallenge(token, permitted)
                             check(BankCredentialStore(context).read(pkg)?.smsConsent == true) { "Enable SMS OTP consent in your saved login profile" }
                             main.post {
-                                if (bank.sessionVersion != expected || bank.activeDisplayId == null) result.error("SMS_OTP_CANCELLED", "Bank session stopped", null)
-                                else try { sms.start(token, approved, result) } catch (error: Exception) { result.error("SMS_OTP_UNAVAILABLE", error.javaClass.simpleName, null) }
+                                if (bank.sessionVersion != expected || bank.activeDisplayId == null ||
+                                    transfers.restrictedOtp(token) && !transfers.authorizationActive()) result.error("SMS_OTP_CANCELLED", "Bank session stopped", null)
+                                else try { sms.start(token, permitted, result) } catch (error: Exception) { result.error("SMS_OTP_UNAVAILABLE", error.javaClass.simpleName, null) }
                             }
                         } catch (error: Exception) { main.post { result.error("OTP_UNAVAILABLE", error.message, null) } }
                     }
@@ -212,7 +286,12 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
                     val token = requireNotNull(call.argument<String>("token"))
                     val code = requireNotNull(call.argument<String>("code"))
                     val approved = call.argument<Boolean>("confirmed") == true
-                    async(result) { bank.submitOtp(token, code, approved) }
+                    async(result) {
+                        if (transfers.restrictedOtp(token)) check(transfers.approveOtp(token)) { "Transfer OTP authorization expired" }
+                        val response = bank.submitOtp(token, code, approved)
+                        if (response["entered"] == true) transfers.otpEntered(token)
+                        response
+                    }
                 }
                 "bank.return" -> async(result) { bank.returnToDisplay(); null }
                 "bank.fillLogin" -> {
@@ -221,7 +300,7 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
                     val confirmed = call.argument<Boolean>("confirmed") == true
                     async(result) { bank.fill(token, confirmed) }
                 }
-                "bank.stop" -> { bank.invalidate(); sms.stop(); async(result) { bank.stop(); null } }
+                "bank.stop" -> { cancelPayments(); bank.invalidate(); sms.stop(); async(result) { bank.stop(); null } }
                 "bank.open" -> {
                     val pkg = checkNotNull(BankTargetStore(context).selected()) { "Choose your bank app first" }
                     val intent = checkNotNull(context.packageManager.getLaunchIntentForPackage(pkg)) { "Bank app is unavailable" }
@@ -233,8 +312,17 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
                 "log" -> { val line = requireNotNull(call.argument<String>("line")).take(2000); Log.i("AmbientPair", line); emit(mapOf("type" to "log", "line" to line)); result.success(null) }
                 "shell.state" -> {
                     transport.connected = call.argument<Boolean>("connected") == true
-                    if (transport.connected) setupRequested = false
+                    if (transport.connected) {
+                        setupRequested = false
+                        // Return from Settings so the existing Flutter bank session can continue automatically.
+                        try { AmbientAccessibilityService.connected?.startActivity(
+                            Intent(context, com.ambient.android.MainActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+                            ActivityOptions.makeBasic().setLaunchDisplayId(0).toBundle())
+                        } catch (error: RuntimeException) { ProbeLog.warn("SETUP_UI_RETURN_FAILED:" + error.javaClass.simpleName) }
+                    }
                     if (!transport.connected) {
+                        cancelPayments()
                         bank.invalidate(); sms.stop(); worker.execute { bank.stop() }
                         probeResult?.error("SHELL_DISCONNECTED", "ADB shell disconnected", null); probeResult = null
                         probe.stop()
@@ -300,6 +388,7 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
                 // Only the key is user-supplied. Endpoint and model are app constants.
                 "ai.save" -> { val key = requireNotNull(call.argument<String>("key")); async(result) { AiSettingsStore(context).saveKey(key); null } }
                 "service.start", "agent.run" -> {
+                    check(!transfers.running) { "An authorized transfer is running" }
                     check(AmbientAccessibilityService.connected != null) { "Enable AmbientAccessibilityService first" }
                     check(context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED && context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) { "Allow Ambient notifications first" }
                     val intent = Intent(context, AmbientService::class.java).setAction(if (call.method == "agent.run") AmbientService.ACTION_RUN else AmbientService.ACTION_START)
@@ -308,7 +397,7 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
                     if (AmbientService.isRunning) context.startService(intent) else context.startForegroundService(intent)
                     result.success(null)
                 }
-                "service.stop" -> { setupRequested = false; bank.invalidate(); sms.stop(); worker.execute { bank.stop() }; context.stopService(Intent(context, AmbientService::class.java)); transport.close(); result.success(null) }
+                "service.stop" -> { setupRequested = false; autoPair?.abort(true); cancelPayments(); bank.invalidate(); sms.stop(); worker.execute { bank.stop() }; context.stopService(Intent(context, AmbientService::class.java)); transport.close(); result.success(null) }
                 "agent.resume", "agent.cancel" -> { require(AmbientService.isRunning) { "Session has ended" }; val token = requireNotNull(call.argument<String>("token")); context.startService(Intent(context, AmbientService::class.java).setAction(if (call.method == "agent.resume") AmbientService.ACTION_RESUME else AmbientService.ACTION_CANCEL).putExtra(AmbientService.EXTRA_TOKEN, token)); result.success(null) }
                 "handoff.openBank" -> { val pkg = requireNotNull(call.argument<String>("package")); require(allowedPackage(pkg)); context.packageManager.getLaunchIntentForPackage(pkg)?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), ActivityOptions.makeBasic().setLaunchDisplayId(0).toBundle()) }; result.success(null) }
                 // ------------------------------------------------------------------ auto-pair
@@ -396,5 +485,5 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
     override fun onDetachedFromActivityForConfigChanges() = onDetachedFromActivity()
     override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) = onAttachedToActivity(binding)
     override fun onDetachedFromActivity() { activityBinding?.removeRequestPermissionsResultListener(this); activityBinding?.removeActivityResultListener(this); activityBinding = null; activity = null; permissionResult?.error("CANCELLED", "Activity detached", null); permissionResult = null }
-    override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) { context.unregisterReceiver(receiver); subscription.close(); probe.close(); bank.invalidate(); sms.stop(); worker.execute { bank.stop() }; transport.close(); autoPair?.abort(); channel.setMethodCallHandler(null); worker.shutdown() }
+    override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) { context.unregisterReceiver(receiver); subscription.close(); probe.close(); cancelPayments(); bank.invalidate(); sms.stop(); worker.execute { bank.stop() }; transport.close(); autoPair?.close(); channel.setMethodCallHandler(null); worker.shutdown() }
 }

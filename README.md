@@ -2,18 +2,24 @@
 
 Flutter is the main application. Dart owns on-device ADB pairing and shell sessions through
 `flutter_adb ^1.0.0` (locked to 1.0.0). Kotlin implements Android platform capabilities.
-Package `com.ambient.android`; minSdk 33; targetSdk 35; version 0.6.0.
+Package `com.ambient.android`; minSdk 33; targetSdk 35; version 0.6.1.
 
-The bank setup screen discovers installed third-party apps without a fixed bank allowlist.
-After consent, select your bank and save its login locally using Android Keystore AES-256-GCM.
-Setup guides the required Android grants, pairs on-device, launches the selected bank on a
-virtual display, and attempts login through readable controls. Accessibility keyboard input
-is the typing fallback. Unknown controls stop with an explicit error.
+The normal flow is consent, required Android grants, automatic phone setup, then bank selection
+and encrypted login/transaction-PIN storage using Android Keystore AES-256-GCM. There is no fixed
+bank allowlist. A transfer request is reviewed and authorized with Android's biometric or screen-lock
+prompt before the native executor launches the bank and attempts login and transfer operations.
+Unidentified controls and mismatched bank details stop with an explicit error.
 
 OTP entry uses Android's approval for one SMS, or a code the user provides. OTPs are never
-saved. A payment OTP requires approval of the displayed bank request. Test tasks prompt for
+saved. Payment OTP entry is bound to the active authorized request. Test tasks prompt for
 an encrypted OpenAI API key if missing; the final offline model is outside this build.
 See [bank setup, local storage, and phone validation](docs/bank-setup.md).
+
+Automatic setup now performs a verified seven-tap Developer-options sequence, enables Wireless
+debugging using actual switch state, and reads pairing details across Settings windows. It pairs
+and connects to `127.0.0.1` with `flutter_adb`, verifies `echo SHELL_OK`, and reports exact blocked
+controls with a code-redacted Settings tree. The persistent foreground service monitors Accessibility
+and the live shell. Required owner approvals remain explicit; no Xiaomi hardware result is claimed.
 
 **Stage 2** adds consent-first auto-pairing and the on-device "Ambient" trigger, so a normal
 user does not type an IP, a port, or the six-digit code. The Stage 1 manual UI is preserved
@@ -108,7 +114,10 @@ Base URL or Model field. An empty key keeps `PLANNER=STUB`; the bank test task s
 a key before starting live planning. Saved login typing and local OTP entry run separately
 from the planner. Editable values, password nodes and known credentials are redacted before
 screen data reaches the planner. Biometrics, unidentified controls and payment commit controls
-remain guarded handoffs. Background handoff uses the native foreground notification.
+remain guarded handoffs in the legacy test planner. The separate authorized-transfer executor
+checks the approved account, amount, bank and recipient, types the transaction PIN natively,
+and requires a matching new bank receipt before reporting success. A persistent attempt hash
+blocks automatic retries after an uncertain submission. No actual phone transfer is claimed.
 
 No actual Xiaomi self-pairing or live LLM endpoint was available during development; a build
 does not prove phone compatibility. Record hardware results in [bank matrix](tests/bank_matrix.md).

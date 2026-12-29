@@ -6,8 +6,8 @@ import java.util.concurrent.ConcurrentHashMap
 object CredentialRedaction {
     private val values = ConcurrentHashMap<String, List<String>>()
     private val otpValues = ConcurrentHashMap<String, String>()
-    fun remember(packageName: String, login: String, password: String) {
-        values[packageName] = listOf(login, password).filter(String::isNotBlank)
+    fun remember(packageName: String, login: String, password: String, transactionPin: String = "") {
+        values[packageName] = listOf(login, password, transactionPin).filter(String::isNotBlank)
     }
     fun redact(packageName: String, text: String): String {
         var result = text

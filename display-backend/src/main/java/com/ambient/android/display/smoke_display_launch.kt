@@ -95,7 +95,6 @@ class DisplayProbe(private val backend: VirtualDisplayManager) : AutoCloseable {
                             ?.takeIf { opened && it.packageName?.toString() == launch.packageName }
                         val nodes = DisplayAccessibility.countNodes(root)
                         ProbeLog.info("TREE displayId=${handle.displayId} NODES=$nodes")
-                        backend.dumpTree(root)
                         ProbeResult(
                             handle.displayId, launch.packageName.takeIf { opened }, opened,
                             backend.isScreenshotBlack(handle.displayId), nodes,
@@ -105,17 +104,8 @@ class DisplayProbe(private val backend: VirtualDisplayManager) : AutoCloseable {
                         ProbeLog.error("Probe observation failed", exception)
                         ProbeResult(handle.displayId, launch.packageName.takeIf { opened }, opened, null, 0, exception.message)
                     }
-                    try {
-                        ProbeLog.info("TAP_ATTEMPTED ok=${tapCenter(handle)}")
-                    } catch (exception: RuntimeException) {
-                        ProbeLog.error("Center tap failed", exception)
-                        ProbeLog.info("TAP_ATTEMPTED ok=false")
-                    }
-                    // Allow the 50 ms gesture to finish before releasing its target display.
-                    handler.postDelayed({ enqueue(token) {
-                        releaseAfterFailure()
-                        report(token, result, onResult)
-                    } }, 150)
+                    releaseAfterFailure()
+                    report(token, result, onResult)
                 }
             }, 3_000)
         }

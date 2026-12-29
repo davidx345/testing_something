@@ -231,6 +231,8 @@ class AutopairFlow {
       }
     }
     completed = {...completed, AutopairStage.notifications};
+    calls.add(const FlowCall('setup.start'));
+    await session.platform.call<void>('setup.start');
     _emit(
       AutopairState(
         stage: AutopairStage.accessibility,
@@ -327,7 +329,7 @@ class AutopairFlow {
       // The code is used here and nowhere else. It is not logged, not stored,
       // and not included in any error text.
       await session.pair(
-        credentials.credentials.host,
+        '127.0.0.1',
         credentials.credentials.pairingPort,
         credentials.credentials.code,
       );
@@ -380,7 +382,7 @@ class AutopairFlow {
     //    inside AdbSession.connect; there is no shortcut in this file.
     calls.add(const FlowCall('connect'));
     try {
-      await session.connect(connection.endpoint.host, connection.endpoint.port);
+      await session.connect('127.0.0.1', connection.endpoint.port);
     } catch (error) {
       return _fail(
         scrubSecrets('$error'),
@@ -403,7 +405,7 @@ class AutopairFlow {
 
     completed = {...completed, AutopairStage.ready};
     _emit(AutopairState(stage: AutopairStage.ready, completed: completed));
-    return AutopairSuccess(connection.endpoint.host, connection.endpoint.port);
+    return AutopairSuccess('127.0.0.1', connection.endpoint.port);
   }
 
   Future<void> _confirmPaired() => session.platform.autopairConfirmPaired();

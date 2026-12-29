@@ -56,8 +56,8 @@ typedef TransportAlive = bool Function(AdbConnection connection);
 
 /// The one and only shell verification command. `SHELL_CONNECTED` may only
 /// become true after this returns exit code 0 with this exact output line.
-const String shellVerificationCommand = 'echo __AMBIENT_SHELL_OK__';
-const String shellVerificationMarker = '__AMBIENT_SHELL_OK__';
+const String shellVerificationCommand = 'echo SHELL_OK';
+const String shellVerificationMarker = 'SHELL_OK';
 
 class AdbSession {
   AdbSession(this.platform, this.onChanged, {PairingTransport? pairing})
@@ -182,6 +182,7 @@ class AdbSession {
     }
     if (generation != _generation) throw StateError('PAIRING_CANCELLED');
     await platform.log('PAIRED=true');
+    await platform.log('PAIR_OK=true');
   }
 
   Future<void> pairAndConnect(

@@ -1,4 +1,7 @@
 import 'package:ambient_android/main.dart';
+import 'package:ambient_android/bank_setup_screen.dart';
+import 'package:ambient_android/adb_session.dart';
+import 'package:ambient_android/platform_api.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -39,6 +42,11 @@ void main() {
           const MethodChannel('ambient/shell'),
           (call) async => null,
         );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('ambient/autopair'),
+          (call) async => null,
+        );
   });
 
   testWidgets('shows the consent disclosure before anything else', (
@@ -48,34 +56,50 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('Wireless debugging'), findsWidgets);
+    await tester.scrollUntilVisible(
+      find.text('I consent & set up phone'),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
     // The primary action is the automatic one.
-    expect(find.text('Set up pairing automatically'), findsOneWidget);
+    expect(find.text('I consent & set up phone'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Manual setup (3 numbers)'),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
     // The fallback is described by how little it asks for.
     expect(find.text('Manual setup (3 numbers)'), findsOneWidget);
     // Nothing may be touched before consent.
     expect(methodCalls, isEmpty);
   });
 
-  testWidgets('bank discovery starts after consent and saving remains opt in', (
+  testWidgets('bank discovery after verified setup keeps saving opt in', (
     tester,
   ) async {
-    await tester.pumpWidget(const AmbientApp());
-    await tester.pumpAndSettle();
-    expect(methodCalls, isEmpty);
-    await tester.ensureVisible(find.text('I consent & choose my bank'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('I consent & choose my bank'));
+    final platform = PlatformApi();
+    final session = AdbSession(platform, () {})
+      ..connected = true; // Verified-session test fixture.
+    await tester.pumpWidget(
+      MaterialApp(
+        home: BankSetupScreen(
+          platform: platform,
+          session: session,
+          onManualSetup: (_) {},
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(methodCalls, contains('bank.apps'));
     await tester.tap(find.text('Community Bank'));
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(
-      find.text('Save login & set up phone'),
+      find.text('Save encrypted bank details'),
       200,
-      scrollable: find.byType(Scrollable).last,
+      scrollable: find.byType(Scrollable).first,
     );
     final save = tester.widget<OutlinedButton>(
-      find.widgetWithText(OutlinedButton, 'Save login & set up phone'),
+      find.widgetWithText(OutlinedButton, 'Save encrypted bank details'),
     );
     expect(save.onPressed, isNull);
     expect(methodCalls, isNot(contains('bank.save')));
@@ -93,7 +117,11 @@ void main() {
     await tester.pumpWidget(const AmbientApp());
     await tester.pumpAndSettle();
 
-    await tester.ensureVisible(find.text('Manual setup (3 numbers)'));
+    await tester.scrollUntilVisible(
+      find.text('Manual setup (3 numbers)'),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Manual setup (3 numbers)'));
     await tester.pumpAndSettle();
@@ -110,7 +138,11 @@ void main() {
   ) async {
     await tester.pumpWidget(const AmbientApp());
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Manual setup (3 numbers)'));
+    await tester.scrollUntilVisible(
+      find.text('Manual setup (3 numbers)'),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Manual setup (3 numbers)'));
     await tester.pumpAndSettle();
@@ -121,5 +153,21 @@ void main() {
         .toList();
     expect(labels.any((l) => l.contains('Pairing port')), isFalse);
     expect(labels.any((l) => l.contains('Six-digit')), isFalse);
+  });
+  testWidgets('denied setup cannot open bank credential discovery', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const AmbientApp());
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('I consent & set up phone'),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('I consent & set up phone'));
+    await tester.pumpAndSettle();
+    expect(methodCalls, contains('permissions'));
+    expect(methodCalls, isNot(contains('bank.apps')));
+    expect(methodCalls, isNot(contains('bank.save')));
   });
 }

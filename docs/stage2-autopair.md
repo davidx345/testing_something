@@ -9,15 +9,15 @@ fallback whenever auto-pairing cannot read the screen.
 
 ## What is honest about this build
 
-Two Settings steps in the original plan **cannot** be automated by an
-AccessibilityService on Android 13+ / HyperOS. This build does not pretend
-otherwise:
+Version 0.6.1 implements the seven-tap sequence and switch-state verification. The previous
+blanket claim that Android rejects Accessibility clicks on Build number was incorrect. Device
+and ROM behavior must be verified; the app reports the exact blocked control when a step fails.
 
 | Step | Automatable? | Why |
 | --- | --- | --- |
 | Open Developer options / About phone | Yes | Public `Settings` intents. |
-| **Enable Developer options (Build number ×7)** | **No** | The platform counts real input events; `ACTION_CLICK` is ignored. The coordinator clicks, **re-reads the tree to verify**, then reports `requiresUserAction` naming the exact control. |
-| **First Wireless-debugging toggle ON** | **No** on HyperOS | The SystemUI confirmation window is frequently outside the service's window list. Attempted, verified by re-read, then `requiresUserAction`. |
+| **Enable Developer options (Build number ×7)** | Implemented; hardware verification pending | Seven clicks, then observed-node gesture fallback if needed; verifies the actual developer-mode flag. Phone authentication remains an owner approval. |
+| **First Wireless-debugging toggle ON** | Implemented; hardware verification pending | Reads real checkable/checked state across Settings windows, attempts the network confirmation, and reports a blocked control if verification fails. |
 | Open "Pair device with pairing code" | Yes | Normal in-app navigation. |
 | Read IP / pairing port / 6-digit code | Yes | Parsed from the accessibility tree; may itself be blocked by `FLAG_SECURE` on some ROMs. |
 | Press Back to close the popup | Yes | `GLOBAL_ACTION_BACK`. |
@@ -28,9 +28,10 @@ not match the expected resource ids or text, it aborts, returns a **redacted**
 node-tree dump, and the app opens the manual fallback prefilled with whatever was
 detected.
 
-### The one real automation path for the gated toggles
+### Optional managed-device provisioning
 
-A **device owner** can write the gated globals directly. Verified against
+A separately provisioned **device owner** can write globals directly. Normal automatic setup
+does not require device-owner provisioning or a computer. The optional helper was verified against
 `android-35/android.jar`:
 
 - `DevicePolicyManager.setGlobalSetting(ComponentName, String, String)`
