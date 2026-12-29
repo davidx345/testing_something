@@ -5,12 +5,14 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.ambient.android.contracts.ScreenBounds
 import com.ambient.android.contracts.ScreenNode
 import com.ambient.android.contracts.ScreenState
+import com.ambient.android.contracts.CredentialRedaction
 import org.json.JSONArray
 import org.json.JSONObject
 
 class ScreenReader(private val rootProvider: (Int) -> AccessibilityNodeInfo?) : ScreenSource {
     override fun read(displayId: Int): ScreenState {
         val root = rootProvider(displayId) ?: return ScreenState(displayId, "", emptyList(), "No accessibility tree")
+        val packageName = root.packageName?.toString().orEmpty()
         val nodes = mutableListOf<ScreenNode>()
         val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>().apply { add(root to 0) }
         val visited = HashSet<AccessibilityNodeInfo>()
@@ -20,7 +22,9 @@ class ScreenReader(private val rootProvider: (Int) -> AccessibilityNodeInfo?) : 
             if (node.isVisibleToUser) {
                 val bounds = Rect().also { node.getBoundsInScreen(it) }
                 val snapshot = ScreenNode(
-                    node.text?.toString()?.take(200).orEmpty(), node.contentDescription?.toString()?.take(200).orEmpty(),
+                    if (node.isEditable || node.isPassword) "[REDACTED]" else CredentialRedaction.redact(packageName, node.text?.toString().orEmpty()).take(200),
+                    if (node.isPassword) "[REDACTED]" else CredentialRedaction.redact(packageName,
+                        if (node.isEditable) node.hintText?.toString().orEmpty() else node.contentDescription?.toString().orEmpty()).take(200),
                     node.viewIdResourceName.orEmpty(), ScreenBounds(bounds.left, bounds.top, bounds.right, bounds.bottom),
                     node.isClickable, node.isEditable, node.isEnabled, node.isPassword, node.inputType,
                 )

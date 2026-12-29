@@ -14,8 +14,11 @@ import 'trigger.dart';
 const String consentDisclosure =
     'Ambient needs to turn on Wireless debugging and pair with this phone so '
     'your bank app can run on a private background screen while you keep using '
-    'your phone. Ambient will never enter your PIN or password — it will pause '
-    'and hand control back to you. You can stop this anytime in Settings.';
+    'your phone. If you choose to save login details, they stay encrypted on this '
+    'device and are used automatically in the bank you selected when you start '
+    'its session. You approve OTP messages and protected payment requests. '
+    'If you enable AI, your task and redacted screen are sent to '
+    'the AI provider. You can stop this anytime in Settings.';
 
 const String consentPrimaryLabel = 'Set up pairing automatically';
 const String consentSecondaryLabel = 'Manual setup (3 numbers)';
@@ -66,6 +69,7 @@ class ConsentScreen extends StatefulWidget {
     this.platform,
     this.onManualSetup,
     this.onOpenTriggers,
+    this.onOpenBankSetup,
     this.notificationPrompt,
   });
 
@@ -78,6 +82,7 @@ class ConsentScreen extends StatefulWidget {
 
   /// Called when the user opens the trigger settings page.
   final VoidCallback? onOpenTriggers;
+  final void Function(AdbSession session)? onOpenBankSetup;
 
   /// Injectable permission prompt so tests never open a real dialog.
   final Future<bool> Function()? notificationPrompt;
@@ -166,12 +171,20 @@ class _ConsentScreenState extends State<ConsentScreen> {
             const Text(consentDisclosure, style: TextStyle(fontSize: 16)),
             const SizedBox(height: 8),
             const Text(
-              'One tap: Ambient turns on Wireless debugging and reads the '
-              'pairing code off your screen by itself. If it cannot, it will '
-              'hand you three numbers to type — nothing else.',
+              'Android may ask you to enable Accessibility and Wireless debugging. '
+              'Ambient guides those steps and reads pairing details when your '
+              'phone exposes them; guided manual setup remains available.',
               style: TextStyle(fontSize: 13),
             ),
             const SizedBox(height: 20),
+            if (widget.onOpenBankSetup != null)
+              FilledButton(
+                key: const Key('bank-setup'),
+                onPressed: _running
+                    ? null
+                    : () => widget.onOpenBankSetup!(_session),
+                child: const Text('I consent & choose my bank'),
+              ),
             FilledButton(
               key: const Key('consent-primary'),
               onPressed: _running ? null : _accept,

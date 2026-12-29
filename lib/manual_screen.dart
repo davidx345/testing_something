@@ -55,9 +55,7 @@ class _ManualScreenState extends State<ManualScreen>
     host.text = adb.manualHost ?? '';
     pairPort.text = adb.manualPairingPort?.toString() ?? '';
     connectPort.text = adb.manualConnectionPort?.toString() ?? '';
-    events = PlatformApi.events.receiveBroadcastStream().listen((
-      dynamic event,
-    ) {
+    events = PlatformApi.eventStream.listen((dynamic event) {
       final value = Map<String, dynamic>.from(event as Map);
       if (value['type'] == 'log') {
         final line = value['line'] as String;

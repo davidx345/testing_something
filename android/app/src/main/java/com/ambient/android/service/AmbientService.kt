@@ -22,6 +22,9 @@ import android.util.Log
 import com.ambient.android.AmbientAccessibilityService
 import com.ambient.android.MainActivity
 import com.ambient.android.AmbientApplication
+import com.ambient.android.bank.BankTargetStore
+import com.ambient.android.bank.BankCredentialStore
+import com.ambient.android.contracts.CredentialRedaction
 import com.ambient.android.agent.ActionExecutor
 import com.ambient.android.agent.AgentDevice
 import com.ambient.android.agent.AgentLoop
@@ -46,6 +49,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class AmbientService : Service() {
     companion object {
         const val ACTION_START = "com.ambient.android.START_AMBIENT"
+        const val ACTION_SETUP = "com.ambient.android.SETUP_AMBIENT"
         const val ACTION_STOP = "com.ambient.android.STOP_AMBIENT"
         const val ACTION_RUN = "com.ambient.android.RUN_AGENT"
         const val ACTION_RESUME = "com.ambient.android.RESUME_AGENT"
@@ -62,6 +66,7 @@ class AmbientService : Service() {
         /** Emitted when a voice barge-in ("stop"/"cancel") stopped the running task. */
         const val ACTION_TRIGGER_CANCELLED = "com.ambient.android.TRIGGER_CANCELLED"
         const val EXTRA_TASK = "task"
+        const val EXTRA_DISPLAY_ID = "bank_display_id"
         const val EXTRA_SOURCE = "trigger_source"
         const val SOURCE_WAKE_WORD = "WAKE_WORD"
         const val SOURCE_QS_TILE = "QS_TILE"
@@ -85,6 +90,7 @@ class AmbientService : Service() {
     @Volatile private var displayId = 0
     @Volatile private var bankPackage = ""
     @Volatile private var hadShell = false
+    private var setupMode = false
     private var wakeWord: WakeWordController? = null
     @Volatile private var wakeWordRequested = false
     private var handoffToken: String? = null
@@ -136,7 +142,9 @@ class AmbientService : Service() {
         if (action == ACTION_STOP) { stopSession(); return START_NOT_STICKY }
         if (action == ACTION_WAKE_STOP) { stopWakeWord(); return START_NOT_STICKY }
         if ((action == ACTION_RESUME || action == ACTION_CANCEL) && !isRunning) { stopSelf(); return START_NOT_STICKY }
-        if (AmbientAccessibilityService.connected == null || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+        if (action == ACTION_SETUP) setupMode = true
+        if (action == ACTION_SHELL_CHANGED || action == ACTION_RUN) setupMode = false
+        if ((!setupMode && AmbientAccessibilityService.connected == null) || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             ProbeLog.warn("ACCESSIBILITY_AND_NOTIFICATIONS_REQUIRED")
             stopSelf(); return START_NOT_STICKY
         }
@@ -154,7 +162,7 @@ class AmbientService : Service() {
             ACTION_RUN -> {
                 val task = intent?.getStringExtra(EXTRA_TASK).orEmpty().trim()
                 if (task.isEmpty() || task.length > 2000) ProbeLog.warn("AGENT_TASK_INVALID")
-                else worker.execute { startAgent(task) }
+                else worker.execute { startAgent(task, intent?.getIntExtra(EXTRA_DISPLAY_ID, 0) ?: 0) }
             }
             ACTION_RESUME, ACTION_CANCEL -> {
                 val token = intent?.getStringExtra(EXTRA_TOKEN)
@@ -180,17 +188,25 @@ class AmbientService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startAgent(task: String) {
+    private fun startAgent(task: String, preferredDisplayId: Int = 0) {
         if (destroyed) return
         val token = generation.incrementAndGet()
         loop?.close()
         try {
+            if (preferredDisplayId > 0) {
+                check(getSystemService(android.hardware.display.DisplayManager::class.java).getDisplay(preferredDisplayId) != null) { "Bank test display was released" }
+                displayId = preferredDisplayId
+            }
             if (bridge.isConnected()) {
                 hadShell = true
                 if (displayId == 0) displayId = displays.createVirtualDisplay(720, 1280, 320).displayId
             }
             if (destroyed || token != generation.get()) return
-            val launch = AppLauncher(applicationContext, bridge).launchFirstAvailable(displayId)
+            val selected = BankTargetStore(applicationContext).selected()
+            check(selected == null || bridge.isConnected()) { "Finish phone connection before running a bank task" }
+            if (selected != null) BankCredentialStore(applicationContext).read(selected)
+            val launcher = AppLauncher(applicationContext, bridge)
+            val launch = if (selected != null) launcher.launchOnDisplay(selected, displayId) else launcher.launchFirstAvailable(displayId)
             bankPackage = (launch as? LaunchResult.Success)?.packageName.orEmpty()
             val reader = ScreenReader { accessibility.readTree(it) }
             fun active() = !destroyed && token == generation.get()
@@ -203,8 +219,8 @@ class AmbientService : Service() {
                     return bridge.tap((bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2, displayId)
                 }
             }
-            val planner = Planner(AiSettingsStore(applicationContext).load(), task, ProbeLog::info)
-            val next = AgentLoop(displayId, reader, planner, ActionExecutor(reader, device, ProbeLog::info), AppLauncher.TARGET_PACKAGES.toSet(), ProbeLog::info,
+            val planner = Planner(AiSettingsStore(applicationContext).load(), CredentialRedaction.redactAll(task), ProbeLog::info)
+            val next = AgentLoop(displayId, reader, planner, ActionExecutor(reader, device, ProbeLog::info), if (selected != null) setOf(selected) else AppLauncher.TARGET_PACKAGES.toSet(), ProbeLog::info,
                 { reason -> handler.post { if (active()) handoff(reason) } },
                 { handler.post { if (active()) updateNotification() } })
             if (!active()) { next.close(); return }
@@ -214,6 +230,7 @@ class AmbientService : Service() {
         } catch (exception: Exception) {
             Log.e("AmbientProbe", "Agent startup failed", exception)
             ProbeLog.warn("AGENT_START_FAILED ${exception.javaClass.simpleName}")
+            ProbeLog.warn("AGENT_FAILED startup: ${CredentialRedaction.redactAll(exception.message.orEmpty())}")
         }
     }
 
@@ -306,7 +323,7 @@ class AmbientService : Service() {
         val wakeLabel = if (wakeWord?.isListening == true) "Wake word: on" else "Talk to Ambient"
         return Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("Ambient is active")
-            .setContentText(handoffReason ?: if (bridge.isConnected()) "Tap to stop" else "Main-screen-only: ADB bridge disconnected. Tap to stop.")
+            .setContentText(handoffReason ?: if (setupMode) "Setting up the phone connection. Tap to stop." else if (bridge.isConnected()) "Tap to stop" else "Main-screen-only: ADB bridge disconnected. Tap to stop.")
             .setContentIntent(if (handoffToken == null) stop else PendingIntent.getActivity(this, 8, content, flags)).setOngoing(true)
             .addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel), "Stop", stop).build())
             // "Talk to Ambient" opens the mic only when the user taps it. Never auto-started.

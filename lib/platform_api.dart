@@ -10,6 +10,11 @@ class PlatformApi implements DeviceController, AutopairEvents, TriggerRunner {
   static const methods = MethodChannel('ambient/platform');
   static const shell = MethodChannel('ambient/shell');
   static const events = EventChannel('ambient/events');
+  static Stream<dynamic>? _eventStream;
+
+  /// Multiple screens share one native subscription, so leaving a screen cannot detach the others.
+  static Stream<dynamic> get eventStream =>
+      _eventStream ??= events.receiveBroadcastStream();
 
   /// New in Stage 2. Emits the typed auto-pair progress/credentials stream.
   static const autopair = EventChannel('ambient/autopair');
@@ -33,15 +38,9 @@ class PlatformApi implements DeviceController, AutopairEvents, TriggerRunner {
   @override
   Future<bool> requestNotificationPermission() => notifications();
 
-  /// Kotlin exposes **no** accessibility-state query.
-  ///
-  /// Reporting `true`/`false` from a guessed proxy would be dishonest, so this
-  /// returns `null`, meaning "unknown". [AutopairFlow] treats unknown as
-  /// "attempt `autopair.start`", which Kotlin guards with
-  /// `check(AmbientAccessibilityService.connected != null)`. A failure there is
-  /// surfaced verbatim and routed to [openAccessibilitySettings].
+  /// Query the actual bound service, including a configured-but-disconnected service.
   @override
-  Future<bool?> accessibilityEnabled() async => null;
+  Future<bool?> accessibilityEnabled() => call<bool>('accessibility.status');
 
   @override
   Future<void> openAccessibilitySettings() =>

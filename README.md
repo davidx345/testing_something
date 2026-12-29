@@ -2,7 +2,18 @@
 
 Flutter is the main application. Dart owns on-device ADB pairing and shell sessions through
 `flutter_adb ^1.0.0` (locked to 1.0.0). Kotlin implements Android platform capabilities.
-Package `com.ambient.android`; minSdk 33; targetSdk 35; version 0.5.0.
+Package `com.ambient.android`; minSdk 33; targetSdk 35; version 0.6.0.
+
+The bank setup screen discovers installed third-party apps without a fixed bank allowlist.
+After consent, select your bank and save its login locally using Android Keystore AES-256-GCM.
+Setup guides the required Android grants, pairs on-device, launches the selected bank on a
+virtual display, and attempts login through readable controls. Accessibility keyboard input
+is the typing fallback. Unknown controls stop with an explicit error.
+
+OTP entry uses Android's approval for one SMS, or a code the user provides. OTPs are never
+saved. A payment OTP requires approval of the displayed bank request. Test tasks prompt for
+an encrypted OpenAI API key if missing; the final offline model is outside this build.
+See [bank setup, local storage, and phone validation](docs/bank-setup.md).
 
 **Stage 2** adds consent-first auto-pairing and the on-device "Ambient" trigger, so a normal
 user does not type an IP, a port, or the six-digit code. The Stage 1 manual UI is preserved
@@ -24,6 +35,9 @@ pubspec.yaml / pubspec.lock
 lib/
   main.dart                 app entry: ConsentScreen, manual setup, trigger routing
   consent_screen.dart       single-button consent disclosure (app entry point)
+  bank_setup_screen.dart    bank discovery, local login consent, setup, OTP and test tasks
+  bank_api.dart             native bank/OTP methods; credentials have no Dart read API
+  planner_key_prompt.dart   request a missing encrypted OpenAI key for test planning
   autopair_flow.dart        consent -> autopair -> pair -> connect -> verify pipeline
   autopair_contract.dart    defensive decoding/validation of auto-pair events
   manual_screen.dart        preserved Stage 1 UI (Pairing/Probe/Agent/AI tabs)
@@ -40,6 +54,8 @@ lib/
 android/
   app/                      Flutter Android host and Kotlin platform plugin
     .../platform/           AmbientPlugin, DartAdbTransport, encrypted identity store
+    .../bank/               signer-bound encrypted login, bank session, safe typing,
+                            login/OTP screen policies and one-message SMS consent
     .../pairing/            PairingScreenParser, AutoPairCoordinator
     .../trigger/            Quick Settings tile, trigger activity, wake word,
                             WakeWordPolicy (pure re-arm/back-off), WakeWordController
@@ -69,7 +85,7 @@ cd android
 Debug APK: `build/app/outputs/flutter-apk/app-debug.apk`.
 See [validated build, Windows lint paths, and phone setup](docs/m5-validation.md).
 
-Open Pairing, enable Developer options and Wireless debugging manually, and keep the pairing
+For advanced manual setup, open Pairing, enable Developer options and Wireless debugging, and keep the pairing
 dialog active while copying the phone IP, pairing port, six-digit code, and separate connection
 port. Tap **Pair & connect on this phone**, then **I consent**. No computer, adb executable,
 SPAKE2 implementation in Kotlin, or external-ADB fallback is used. **Already paired? Connect**
@@ -88,10 +104,11 @@ is attempted. Stop, accessibility revocation, or ADB disconnection releases the 
 
 AI Settings stores only an OpenAI API key, encrypted through the native store. The endpoint
 (`https://api.openai.com/v1`) and model (`gpt-6.1-terra`) are app constants, so there is no
-Base URL or Model field. An empty key keeps `PLANNER=STUB`. PIN/password/OTP, biometric prompts,
-unidentified inputs and payment commit controls pause for the user. Open the bank, complete the
-step manually, and Continue only to observe again. Background handoff uses the native foreground
-notification.
+Base URL or Model field. An empty key keeps `PLANNER=STUB`; the bank test task screen requests
+a key before starting live planning. Saved login typing and local OTP entry run separately
+from the planner. Editable values, password nodes and known credentials are redacted before
+screen data reaches the planner. Biometrics, unidentified controls and payment commit controls
+remain guarded handoffs. Background handoff uses the native foreground notification.
 
 No actual Xiaomi self-pairing or live LLM endpoint was available during development; a build
 does not prove phone compatibility. Record hardware results in [bank matrix](tests/bank_matrix.md).

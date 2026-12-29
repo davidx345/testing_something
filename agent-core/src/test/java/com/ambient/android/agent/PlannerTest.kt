@@ -8,6 +8,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlannerTest {
+    @Test fun liveRequestUsesSupportedCompletionBudgetAndOmitsKey() {
+        val planner = Planner(PlannerConfig("https://api.openai.com/v1", "gpt-6.1-terra", "fake-key"), "test task") {}
+        val request = planner.liveRequest(ScreenState(1, "org.bank", emptyList()))
+        assertEquals(1024, request.getInt("max_completion_tokens"))
+        assertFalse(request.has("max_tokens"))
+        assertEquals("none", request.getString("reasoning_effort"))
+        assertFalse(request.toString().contains("fake-key"))
+    }
     @Test fun validActionIsTyped() {
         assertEquals(AgentAction.TapText("Transfer"), Planner.parseAction("""{"action":"tap_text","target":"Transfer"}"""))
     }

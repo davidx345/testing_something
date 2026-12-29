@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.ambient.android.contracts.CredentialRedaction
 
 class DisplayAccessibility(private val serviceProvider: () -> AccessibilityService?) {
     companion object {
@@ -68,11 +69,14 @@ class DisplayAccessibility(private val serviceProvider: () -> AccessibilityServi
     fun dumpTree(node: AccessibilityNodeInfo?, depth: Int = 0) {
         require(depth >= 0) { "Tree depth must not be negative" }
         val visited = HashSet<AccessibilityNodeInfo>()
+        val packageName = node?.packageName?.toString().orEmpty()
         fun dump(current: AccessibilityNodeInfo?, level: Int) {
             if (current == null || level > 32 || visited.size >= 1_000 || !visited.add(current)) return
             val bounds = Rect().also { current.getBoundsInScreen(it) }
-            fun text(value: CharSequence?): String = value?.toString()?.replace("\n", "\\n")?.take(512).orEmpty()
-            ProbeLog.info("NODE depth=$level class=${current.className} text=${text(current.text)} contentDescription=${text(current.contentDescription)} viewId=${current.viewIdResourceName} bounds=$bounds")
+            fun text(value: CharSequence?): String = CredentialRedaction.redact(packageName, value?.toString().orEmpty()).replace("\n", "\\n").take(512)
+            val visibleText = if (current.isEditable || current.isPassword) "[REDACTED]" else text(current.text)
+            val description = if (current.isPassword) "[REDACTED]" else text(if (current.isEditable) current.hintText else current.contentDescription)
+            ProbeLog.info("NODE depth=$level class=${current.className} text=$visibleText contentDescription=$description viewId=${current.viewIdResourceName} bounds=$bounds")
             for (index in 0 until current.childCount.coerceAtMost(1_000)) {
                 if (visited.size >= 1_000) break
                 dump(current.getChild(index), level + 1)

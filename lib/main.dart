@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import 'adb_session.dart';
+import 'bank_setup_screen.dart';
 import 'consent_screen.dart';
 import 'manual_pairing_screen.dart';
 import 'manual_screen.dart';
@@ -67,7 +68,7 @@ class _AmbientRootState extends State<AmbientRoot> {
     );
     // One subscription for the whole app: trigger events, handoff events and the
     // platform log lines that tell us how a task actually ended.
-    _events = PlatformApi.events.receiveBroadcastStream().listen((dynamic raw) {
+    _events = PlatformApi.eventStream.listen((dynamic raw) {
       if (raw is! Map) return;
       final event = Map<Object?, Object?>.from(raw);
       if (event['type'] == 'log' && event['line'] is String) {
@@ -83,6 +84,18 @@ class _AmbientRootState extends State<AmbientRoot> {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => ManualScreen(platform: _platform, session: session),
+      ),
+    );
+  }
+
+  void _openBankSetup(AdbSession session) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => BankSetupScreen(
+          platform: _platform,
+          session: session,
+          onManualSetup: _openManualPairing,
+        ),
       ),
     );
   }
@@ -112,7 +125,7 @@ class _AmbientRootState extends State<AmbientRoot> {
           onRunTask: (task) async {
             await _platform.call<void>('agent.run', {'task': task});
           },
-          nativeTriggers: PlatformApi.events.receiveBroadcastStream(),
+          nativeTriggers: PlatformApi.eventStream,
         ),
       ),
     );
@@ -148,6 +161,7 @@ class _AmbientRootState extends State<AmbientRoot> {
         Expanded(
           child: ConsentScreen(
             platform: _platform,
+            onOpenBankSetup: _openBankSetup,
             // The fallback is the SHORT flow (3 numbers), not the full Stage 1
             // screen: that screen is what caused the field failure.
             onManualSetup: _openManualPairing,

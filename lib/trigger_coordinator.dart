@@ -42,7 +42,7 @@ class TriggerCoordinator {
 
   /// Subscribes to the standing `ambient/events` channel.
   StreamSubscription<Object?> listen() {
-    _events = PlatformApi.events.receiveBroadcastStream().listen(
+    _events = PlatformApi.eventStream.listen(
       handle,
       onError: (Object error) => _record('PLATFORM_ERROR: $error'),
     );
@@ -107,7 +107,9 @@ class TriggerCoordinator {
 
   /// Platform log lines are the only source of truth for a task ending.
   void observeLog(String line) {
-    if (line.startsWith('AGENT_FINISHED')) {
+    if (line == 'SERVICE_STOPPED') {
+      runs.cancel(detail: 'Session stopped');
+    } else if (line.startsWith('AGENT_FINISHED')) {
       runs.finish(detail: 'Completed');
     } else if (line.startsWith('AGENT_CANCELLED')) {
       runs.cancel(detail: line.substring('AGENT_CANCELLED'.length).trim());

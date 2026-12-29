@@ -26,6 +26,7 @@ dependencies {
     implementation(project(":display-backend"))
     implementation(project(":shell-session"))
     implementation(project(":agent-core"))
+    implementation("com.google.android.gms:play-services-auth-api-phone:18.3.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     // Added for the JVM tests of the pure pairing parser (android/app/src/test/...).

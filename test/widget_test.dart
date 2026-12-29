@@ -18,6 +18,15 @@ void main() {
           call,
         ) async {
           methodCalls.add(call.method);
+          if (call.method == 'bank.apps') {
+            return [
+              {
+                'package': 'org.example.communitybank',
+                'name': 'Community Bank',
+              },
+            ];
+          }
+          if (call.method == 'bank.select') return {'saved': false};
           return null;
         });
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -47,12 +56,45 @@ void main() {
     expect(methodCalls, isEmpty);
   });
 
+  testWidgets('bank discovery starts after consent and saving remains opt in', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const AmbientApp());
+    await tester.pumpAndSettle();
+    expect(methodCalls, isEmpty);
+    await tester.ensureVisible(find.text('I consent & choose my bank'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('I consent & choose my bank'));
+    await tester.pumpAndSettle();
+    expect(methodCalls, contains('bank.apps'));
+    await tester.tap(find.text('Community Bank'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Save login & set up phone'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    final save = tester.widget<OutlinedButton>(
+      find.widgetWithText(OutlinedButton, 'Save login & set up phone'),
+    );
+    expect(save.onPressed, isNull);
+    expect(methodCalls, isNot(contains('bank.save')));
+    final secret = tester
+        .widgetList<TextField>(find.byType(TextField))
+        .firstWhere(
+          (field) => field.decoration?.labelText == 'Login password / PIN',
+        );
+    expect(secret.obscureText, true);
+  });
+
   testWidgets('the manual fallback is the SHORT flow, not the old screen', (
     tester,
   ) async {
     await tester.pumpWidget(const AmbientApp());
     await tester.pumpAndSettle();
 
+    await tester.ensureVisible(find.text('Manual setup (3 numbers)'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Manual setup (3 numbers)'));
     await tester.pumpAndSettle();
 
@@ -67,6 +109,8 @@ void main() {
     tester,
   ) async {
     await tester.pumpWidget(const AmbientApp());
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Manual setup (3 numbers)'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Manual setup (3 numbers)'));
     await tester.pumpAndSettle();
