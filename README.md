@@ -2,7 +2,7 @@
 
 Flutter is the main application. Dart owns on-device ADB pairing and shell sessions through
 `flutter_adb ^1.0.0` (locked to 1.0.0). Kotlin implements Android platform capabilities.
-Package `com.ambient.android`; minSdk 33; targetSdk 35; version 0.6.2.
+Package `com.ambient.android`; minSdk 33; targetSdk 35; version 0.6.3.
 
 The normal flow is consent, required Android grants, automatic phone setup, then bank selection
 and encrypted login/transaction-PIN storage using Android Keystore AES-256-GCM. There is no fixed
@@ -21,13 +21,21 @@ and connects to `127.0.0.1` with `flutter_adb`, verifies `echo SHELL_OK`, and re
 controls with a code-redacted Settings tree. The persistent foreground service monitors Accessibility
 and the live shell. Required owner approvals remain explicit; no Xiaomi hardware result is claimed.
 
-After the temporary Wi-Fi bootstrap, Dart verifies/enables USB debugging and opens the authenticated
+Ambient attempts the verified Settings flow even on mobile data; it does not reject setup merely
+because no Wi-Fi association is detected. An OEM that exposes working pairing can proceed, while
+an unchecked Wireless-debugging switch or missing pairing details produces the native error/tree.
+This is not a proven no-Wi-Fi bypass: stock Android's Settings switch rejects missing Wi-Fi, and
+the system ADB manager independently disables wireless ADB without a current Wi-Fi network.
+See [Android Settings](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/heads/android13-release/src/com/android/settings/development/WirelessDebuggingEnabler.java)
+and [Android system ADB manager](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android15-release/services/core/java/com/android/server/adb/AdbDebuggingManager.java).
+
+After successful pairing, Dart verifies/enables USB debugging and opens the authenticated
 ADB service `tcpip:5555` (not a shell command). It reconnects with the same RSA identity to
 `127.0.0.1:5555`, disables Wireless debugging, reads that setting back and verifies `echo SHELL_OK`
 before publishing shell readiness. The local fixed transport can then be tested with Wi-Fi off
 and mobile data on. Startup first tries the saved identity on fixed port 5555, avoiding another
 bootstrap if that listener survives. On stock AOSP `service.adb.tcp.port` is nonpersistent;
-reboot persistence and universal OEM behavior are not promised. Any fresh bootstrap requires Wi-Fi.
+reboot persistence and universal OEM behavior are not promised. Stock Android requires Wi-Fi for a fresh bootstrap.
 Stop requests the authenticated `usb:` service and checks that port 5555 refuses connections;
 if cleanup cannot be verified it reports UNKNOWN and names the manual shutdown control.
 USB debugging is left enabled; the user can disable it in Developer options. ADB may listen on

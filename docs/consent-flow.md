@@ -2,7 +2,7 @@
 
 The exact live disclosure is `consentDisclosure` in `lib/consent_screen.dart`, shown before
 **I consent & set up phone**. Declining starts no setup. It explains Settings automation,
-the initial temporary Wi-Fi requirement, Accessibility/notification approvals, enabled USB
+platform network restrictions, Accessibility/notification approvals, enabled USB
 debugging, authenticated fixed-port ADB, local encrypted bank login/transaction-PIN storage,
 device authorization for a specific transfer, OTP handoff and redacted AI screen processing.
 
@@ -11,6 +11,11 @@ Developer-options sequence, Wireless debugging and reading the pairing popup acr
 windows. Owner lock/security prompts remain explicit. Dart uses `AdbPairing.pair` with the
 in-memory code and the encrypted persistent RSA identity, then connects to the detected debug port.
 The popup stays open until pairing succeeds.
+
+The app attempts Settings setup even without a Wi-Fi association. If an OEM exposes usable
+pairing on mobile data it follows the same verified flow. Stock Android checks Wi-Fi in both
+Settings and the system ADB manager; Accessibility gestures do not remove either check.
+No race, root module or unsupported success claim is implemented.
 
 Dart verifies USB debugging, enabling it through the authenticated shell when permitted.
 It opens `tcpip:5555` as an ADB protocol service, reconnects to `127.0.0.1:5555`, turns Wireless

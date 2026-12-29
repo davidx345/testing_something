@@ -1,4 +1,4 @@
-# Bank setup and Android-authorized transfer test (0.6.2)
+# Bank setup and Android-authorized transfer test (0.6.3)
 
 Flutter remains the main app. The Kotlin platform plugin owns Accessibility, virtual displays,
 the foreground service, encrypted bank profiles and the planner/executor/handoff loop.
@@ -11,12 +11,14 @@ No Shizuku, executable adb binary, external-computer pairing fallback or Kotlin 
 2. Tap **I consent & set up phone**. Ambient starts setup before asking for bank credentials.
 3. Allow notifications and enable AmbientAccessibilityService in Android Settings. Sideloaded
    apps may need **App info → Allow restricted settings** first. Android controls these grants.
-4. Keep the phone unlocked on Wi-Fi. Ambient navigates About phone, performs the seven-tap
+4. Keep the phone unlocked. Ambient attempts setup on mobile data too, navigates About phone and performs the seven-tap
    sequence, verifies developer mode, enables Wireless debugging using real switch state,
    reads pairing details across Settings windows and pairs on 127.0.0.1. It verifies/enables USB
    debugging, opens the authenticated `tcpip:5555` service, reconnects to 127.0.0.1:5555, disables
    Wireless debugging and verifies echo SHELL_OK. After this succeeds, test with Wi-Fi off and
    mobile data on. A reboot may require temporary Wi-Fi bootstrap again.
+   Stock Android may refuse the initial Wireless-debugging toggle without Wi-Fi; the native error
+   and tree are reported rather than a preemptive app rejection or a fabricated pairing success.
    A blocked step reports its exact control and a redacted Settings tree. Owner approvals remain explicit.
 5. After connection succeeds, select the bank and save login plus transaction PIN locally.
    Describe a transfer with amount, destination bank, account and recipient name. Review it and

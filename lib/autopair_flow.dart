@@ -281,11 +281,10 @@ class AutopairFlow {
     final wifi = await session.platform.call<bool>('network.wifiAssociated');
     if (_aborted) return _fail('Setup cancelled.', completed: completed);
     if (wifi == false) {
-      return _fail(
-        'BOOTSTRAP_WIFI_REQUIRED: connect to any Wi-Fi for initial setup. '
-        'After fixed-port setup succeeds, Ambient can use mobile data. A reboot may require bootstrap again.',
-        completed: completed,
+      await session.platform.log(
+        'SETUP_WIFI_ASSOCIATED=false; ATTEMPTING_VERIFIED_SETTINGS_SETUP',
       );
+      if (_aborted) return _fail('Setup cancelled.', completed: completed);
     }
 
     // 3. Hand over to the native coordinator. A refusal here is almost always

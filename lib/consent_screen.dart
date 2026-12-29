@@ -13,7 +13,8 @@ import 'trigger.dart';
 /// a single-line, reviewable change.
 const String consentDisclosure =
     'Ambient will open Settings and try to enable Developer options and Wireless '
-    'debugging, then pair with this phone. Initial setup needs any Wi-Fi connection. '
+    'debugging, then pair with this phone. Ambient attempts setup on mobile data too; '
+    'stock Android may require Wi-Fi to enable Wireless debugging. A blocked step is reported. '
     'Ambient enables USB debugging and starts authenticated ADB on port 5555, '
     'then disables Wireless debugging and checks the local shell. After this succeeds, '
     'you can switch to mobile data. A reboot may require Wi-Fi setup again. '
@@ -247,7 +248,6 @@ class _ConsentScreenState extends State<ConsentScreen>
             const Text(consentDisclosure, style: TextStyle(fontSize: 16)),
             const SizedBox(height: 8),
             const Text(
-              'Connect to any Wi-Fi for the first setup; it does not need Internet. '
               'After you enable Accessibility, Ambient navigates Settings automatically. '
               'Approve a phone security prompt if Android asks. If the phone blocks a step, '
               'Ambient names the exact control.',

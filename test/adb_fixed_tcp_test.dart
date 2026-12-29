@@ -10,7 +10,7 @@ import 'package:ambient_android/shell_bridge.dart';
 import 'package:flutter_adb/flutter_adb.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'autopair_flow_test.dart' show FakeDevice;
+import 'autopair_flow_test.dart' show FakeDevice, FakePairing;
 
 class FixedPlatform extends FakeDevice {
   FixedPlatform(this.storedIdentity);
@@ -100,7 +100,7 @@ void main() {
     shell = FixedShell();
     services = [];
     connectedPorts = [];
-    session = AdbSession(platform, () {});
+    session = AdbSession(platform, () {}, pairing: FakePairing());
     session.establish = (connection) async {
       connectedPorts.add(connection.port);
       return null;
@@ -308,43 +308,88 @@ void main() {
     expect(flow.state.completed, isNot(contains(AutopairStage.devOptions)));
   });
 
-  test(
-    'new unpaired identity on mobile data explains temporary Wi-Fi requirement',
-    () async {
-      platform.storedIdentity = null;
-      platform.wifi = false;
-      final flow = AutopairFlow(
-        device: platform,
-        session: session,
-        events: platform,
-      );
-      final result = await flow.run();
-      expect(result, isA<AutopairFailure>());
-      expect(
-        (result as AutopairFailure).message,
-        contains('BOOTSTRAP_WIFI_REQUIRED'),
-      );
-      expect(platform.calls, isNot(contains('autopair.start')));
-      expect(platform.methodCalls, isNot(contains('identity.write')));
-      expect(connectedPorts, isEmpty);
-    },
-  );
+  test('unpaired mobile-data setup attempts Settings and preserves its actual failure', () async {
+    platform.storedIdentity = null;
+    platform.wifi = false;
+    final flow = AutopairFlow(
+      device: platform,
+      session: session,
+      events: platform,
+    );
+    final pending = flow.run();
+    await pumpEventQueue();
+    expect(platform.calls, contains('autopair.start'));
+    platform.emit({
+      'type': 'error',
+      'error': 'WIRELESS_DEBUGGING_NOT_ENABLED',
+      'treeDump': 'Use wireless debugging checked=false',
+    });
+    final result = await pending;
+    expect(result, isA<AutopairFailure>());
+    expect(
+      (result as AutopairFailure).message,
+      contains('WIRELESS_DEBUGGING_NOT_ENABLED'),
+    );
+    expect((result).treeDump, contains('checked=false'));
+    expect(platform.methodCalls, isNot(contains('identity.write')));
+    expect(connectedPorts, isEmpty);
+  });
 
-  test(
-    'listener absent after reboot returns to honest Wi-Fi bootstrap',
-    () async {
-      platform.wifi = false;
-      session.establish = (_) async => 'Connection refused';
-      final flow = AutopairFlow(
-        device: platform,
-        session: session,
-        events: platform,
-      );
-      expect(await flow.run(), isA<AutopairFailure>());
-      expect(flow.state.error, contains('BOOTSTRAP_WIFI_REQUIRED'));
-      expect(session.connected, false);
-    },
-  );
+  test('listener absent after reboot attempts Settings instead of refusing mobile data', () async {
+    platform.wifi = false;
+    session.establish = (_) async => 'Connection refused';
+    final flow = AutopairFlow(
+      device: platform,
+      session: session,
+      events: platform,
+    );
+    final pending = flow.run();
+    await pumpEventQueue();
+    expect(platform.calls, contains('autopair.start'));
+    platform.emit({'type': 'error', 'error': 'WIRELESS_DEBUGGING_NOT_ENABLED'});
+    expect(await pending, isA<AutopairFailure>());
+    expect(flow.state.error, contains('WIRELESS_DEBUGGING_NOT_ENABLED'));
+    expect(session.connected, false);
+  });
+
+  test('mobile-data setup reaches fixed readiness when native pairing is actually available', () async {
+    platform.storedIdentity = null;
+    platform.wifi = false;
+    final flow = AutopairFlow(
+      device: platform,
+      session: session,
+      events: platform,
+    );
+    final pending = flow.run();
+    await pumpEventQueue();
+    platform.emit({
+      'type': 'credentials',
+      'host': '127.0.0.1',
+      'pairingPort': 41765,
+      'code': '123456',
+    });
+    platform.emit({
+      'type': 'connectionPort',
+      'host': '127.0.0.1',
+      'port': 37891,
+    });
+    expect(await pending, isA<AutopairSuccess>());
+    expect(session.fixedTcp, true);
+    expect(services, ['tcpip:5555']);
+    expect(platform.calls, contains('autopair.start'));
+    expect(
+      platform.logs,
+      contains(
+        'SETUP_WIFI_ASSOCIATED=false; ATTEMPTING_VERIFIED_SETTINGS_SETUP',
+      ),
+    );
+    expect(
+      platform.states
+          .where((state) => state['connected'] == true)
+          .single['port'],
+      5555,
+    );
+  });
 
   test(
     'USB restart acknowledgment cannot conceal a listener that remains open',
