@@ -151,6 +151,25 @@ Future<ShellBridge> verifiedEntry(AdbConnection connection) async =>
 /// always tears its bridge down, including on the success path, and a fixture
 /// that throws during teardown would mask the behaviour under test.
 class UnsafeFakeBridge implements ShellBridge {
+  int wireless = 1;
+
+  @override
+  Future<ShellResult> exec(String command) async {
+    switch (command) {
+      case 'settings get global adb_enabled':
+        return const ShellResult(0, '1\n');
+      case 'settings put global adb_wifi_enabled 0':
+        wireless = 0;
+        return const ShellResult(0, '');
+      case 'settings get global adb_wifi_enabled':
+        return ShellResult(0, '$wireless\n');
+      case 'echo SHELL_OK':
+        return const ShellResult(0, 'SHELL_OK\n');
+      default:
+        throw UnsupportedError('Unexpected test shell command: $command');
+    }
+  }
+
   @override
   Future<void> close() async {}
 
@@ -182,6 +201,12 @@ void main() {
     session.establish = (connection) async => null;
     session.alive = (connection) => true;
     session.entry = verifiedEntry;
+    session.modeService = (_, service) async => service == 'tcpip:5555'
+        ? 'restarting in TCP mode port: 5555'
+        : 'restarting in USB mode';
+    session.tcpPortOpen = () async => false;
+    session.fixedRetryDelay = Duration.zero;
+    session.fixedAttempts = 2;
   });
 
   tearDown(() async {
@@ -233,7 +258,7 @@ void main() {
       expect(result, isA<AutopairSuccess>());
       final success = result as AutopairSuccess;
       expect(success.host, '127.0.0.1');
-      expect(success.connectionPort, 37891);
+      expect(success.connectionPort, 5555);
 
       // The code reached PairingTransport and nowhere else.
       expect(pairing.lastCode, '123456');

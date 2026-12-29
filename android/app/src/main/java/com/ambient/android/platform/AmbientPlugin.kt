@@ -184,6 +184,10 @@ class AmbientPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPermis
         try {
             when (call.method) {
                 "accessibility.status" -> result.success(AmbientAccessibilityService.connected != null)
+                "network.wifiAssociated" -> {
+                    val network = context.getSystemService(android.net.ConnectivityManager::class.java)
+                    result.success(network.allNetworks.any { network.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true })
+                }
                 "setup.status" -> result.success(mapOf(
                     "developerEnabled" to (Settings.Global.getInt(context.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1),
                     "wirelessEnabled" to (Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1)))

@@ -61,6 +61,7 @@ void main() {
       150,
       scrollable: find.byType(Scrollable).first,
     );
+    await tester.pumpAndSettle();
     // The primary action is the automatic one.
     expect(find.text('I consent & set up phone'), findsOneWidget);
     await tester.scrollUntilVisible(

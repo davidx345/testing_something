@@ -18,6 +18,7 @@ enum AutopairStage {
   readingCode('Reading code'),
   pairing('Pairing'),
   connecting('Connecting'),
+  fixedTcp('Preparing mobile-data connection'),
   ready('Ready');
 
   const AutopairStage(this.label);
@@ -219,9 +220,11 @@ class AutopairFlow {
     // 1. POST_NOTIFICATIONS. A refusal is reported, never worked around.
     calls.add(const FlowCall('permissions'));
     final granted = await device.notificationPermission();
+    if (_aborted) return _fail('Setup cancelled.', completed: completed);
     if (!granted) {
       calls.add(const FlowCall('permissions.request'));
       final asked = await _promptNotifications();
+      if (_aborted) return _fail('Setup cancelled.', completed: completed);
       if (!asked) {
         return _fail(
           'Notification permission was not granted. Ambient needs it to show '
@@ -233,6 +236,7 @@ class AutopairFlow {
     completed = {...completed, AutopairStage.notifications};
     calls.add(const FlowCall('setup.start'));
     await session.platform.call<void>('setup.start');
+    if (_aborted) return _fail('Setup cancelled.', completed: completed);
     _emit(
       AutopairState(
         stage: AutopairStage.accessibility,
@@ -243,14 +247,10 @@ class AutopairFlow {
 
     // 2. Accessibility.
     //
-    // Kotlin exposes no accessibility-state query, so this is intentionally
-    // *not* a pre-check. `autopair.start` is guarded natively with
-    // `check(AmbientAccessibilityService.connected != null) { "Enable
-    // AmbientAccessibilityService first" }`, so the platform itself is the
-    // authority. A `null` from accessibilityEnabled() means "unknown" and is
-    // treated as "let the platform decide".
+    // A null accessibility query lets the native coordinator decide.
     calls.add(const FlowCall('accessibility.enabled'));
     final accessibilityOn = await device.accessibilityEnabled();
+    if (_aborted) return _fail('Setup cancelled.', completed: completed);
     if (accessibilityOn == false) {
       calls.add(const FlowCall('accessibility.open'));
       await device.openAccessibilitySettings();
@@ -261,6 +261,32 @@ class AutopairFlow {
         stage: AutopairStage.accessibility,
       );
     }
+    try {
+      if (await session.tryFixedTcp()) {
+        if (_aborted) return _fail('Setup cancelled.', completed: completed);
+        completed = {
+          ...completed,
+          AutopairStage.accessibility,
+          AutopairStage.connecting,
+          AutopairStage.fixedTcp,
+          AutopairStage.ready,
+        };
+        _emit(AutopairState(stage: AutopairStage.ready, completed: completed));
+        return const AutopairSuccess('127.0.0.1', 5555);
+      }
+    } catch (error) {
+      return _fail(scrubSecrets('$error'), completed: completed);
+    }
+    if (_aborted) return _fail('Setup cancelled.', completed: completed);
+    final wifi = await session.platform.call<bool>('network.wifiAssociated');
+    if (_aborted) return _fail('Setup cancelled.', completed: completed);
+    if (wifi == false) {
+      return _fail(
+        'BOOTSTRAP_WIFI_REQUIRED: connect to any Wi-Fi for initial setup. '
+        'After fixed-port setup succeeds, Ambient can use mobile data. A reboot may require bootstrap again.',
+        completed: completed,
+      );
+    }
 
     // 3. Hand over to the native coordinator. A refusal here is almost always
     //    the accessibility service not being enabled, so it is routed to the
@@ -268,6 +294,7 @@ class AutopairFlow {
     calls.add(const FlowCall('autopair.start'));
     try {
       await session.platform.autopairStart();
+      if (_aborted) return _fail('Setup cancelled.', completed: completed);
     } catch (error) {
       final message = scrubSecrets('$error');
       completed = {...completed};
@@ -310,6 +337,7 @@ class AutopairFlow {
       return _needsUser(needs.instruction, completed);
     }
     calls.add(FlowCall('credentials', {'host': credentials.credentials.host}));
+    if (_aborted) return _fail('Setup cancelled.', completed: completed);
     completed = {
       ...completed,
       AutopairStage.devOptions,
@@ -344,6 +372,7 @@ class AutopairFlow {
 
     // 5. Let the native side close the dialog before reading the connect port.
     calls.add(const FlowCall('autopair.confirmPaired'));
+    if (_aborted) return _fail('Setup cancelled.', completed: completed);
     try {
       await _confirmPaired();
     } catch (error) {
@@ -381,15 +410,32 @@ class AutopairFlow {
     // 7. Connect + verify. `session.connected` is set only by the marker check
     //    inside AdbSession.connect; there is no shortcut in this file.
     calls.add(const FlowCall('connect'));
+    if (_aborted) return _fail('Setup cancelled.', completed: completed);
     try {
-      await session.connect('127.0.0.1', connection.endpoint.port);
+      await session.connect(
+        '127.0.0.1',
+        connection.endpoint.port,
+        publish: false,
+      );
+      if (_aborted) return _fail('Setup cancelled.', completed: completed);
+      completed = {...completed, AutopairStage.connecting};
+      _emit(
+        AutopairState(
+          stage: AutopairStage.fixedTcp,
+          completed: completed,
+          busy: true,
+        ),
+      );
+      calls.add(const FlowCall('adb.tcpip', {'port': 5555}));
+      await session.enableFixedTcp();
+      if (_aborted) return _fail('Setup cancelled.', completed: completed);
     } catch (error) {
       return _fail(
         scrubSecrets('$error'),
         completed: completed,
         host: credentials.credentials.host,
         pairingPort: credentials.credentials.pairingPort,
-        connectionPort: connection.endpoint.port,
+        connectionPort: 5555,
       );
     }
 
@@ -403,9 +449,9 @@ class AutopairFlow {
       );
     }
 
-    completed = {...completed, AutopairStage.ready};
+    completed = {...completed, AutopairStage.fixedTcp, AutopairStage.ready};
     _emit(AutopairState(stage: AutopairStage.ready, completed: completed));
-    return AutopairSuccess('127.0.0.1', connection.endpoint.port);
+    return const AutopairSuccess('127.0.0.1', 5555);
   }
 
   Future<void> _confirmPaired() => session.platform.autopairConfirmPaired();
@@ -413,6 +459,8 @@ class AutopairFlow {
   /// Aborts the native coordinator and clears any partially read state.
   Future<void> abort() async {
     _aborted = true;
+    cancelPending();
+    if (_running) await session.disconnect();
     calls.add(const FlowCall('autopair.abort'));
     try {
       await session.platform.autopairAbort();
@@ -483,6 +531,10 @@ class AutopairFlow {
           _pending?.needsUser(instruction);
         }
       case AutopairErrorEvent(:final error, :final treeDump):
+        if (error.contains('SETUP_CANCELLED')) {
+          _aborted = true;
+          unawaited(session.disconnect());
+        }
         if (_pending == null) {
           _bufferEvent(event);
         } else {
@@ -532,7 +584,7 @@ class AutopairFlow {
         active = AutopairStage.connecting;
       case AutopairStep.done:
         completed.add(AutopairStage.connecting);
-        active = AutopairStage.ready;
+        active = AutopairStage.fixedTcp;
     }
     _emit(current.copyWith(stage: active, completed: completed));
   }

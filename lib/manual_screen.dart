@@ -284,7 +284,7 @@ class _ManualScreenState extends State<ManualScreen>
                   }),
                   button('Already paired? Connect', () async {
                     if (await requireConsent()) {
-                      await adb.connect(
+                      await adb.connectForMobile(
                         host.text.trim(),
                         int.tryParse(connectPort.text) ?? 0,
                       );

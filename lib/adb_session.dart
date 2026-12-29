@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_adb/flutter_adb.dart';
 
 import 'adb_identity.dart';
+import 'adb_service.dart';
 import 'pairing_runner.dart';
 import 'platform_api.dart';
 import 'shell_bridge.dart';
@@ -91,6 +92,15 @@ class AdbSession {
 
   /// Checks transport liveness. Defaults to the real connection state.
   TransportAlive alive = _defaultAlive;
+  AdbServiceRequest modeService = requestAdbService;
+  AdbTcpPortProbe tcpPortOpen = adbTcpPortOpen;
+  Duration fixedRetryDelay = const Duration(milliseconds: 600);
+  int fixedAttempts = 8;
+  bool _switchingTcp = false;
+  bool _ownsTcp = false;
+  int _tcpEpoch = 0;
+  int? connectedPort;
+  bool get fixedTcp => connected && connectedPort == 5555;
 
   static bool _defaultAlive(AdbConnection connection) => connection.connected;
 
@@ -205,19 +215,30 @@ class AdbSession {
       );
     }
     await pair(host, pairPort, code);
-    await connect(host, connectPort);
+    await connectForMobile(host, connectPort);
   }
 
-  Future<void> connect(String host, int port) async {
+  Future<void> connect(
+    String host,
+    int port, {
+    bool publish = true,
+    Duration timeout = const Duration(seconds: 15),
+    int? cancellationEpoch,
+  }) async {
     validate(host, port);
-    await disconnect();
+    final expectedEpoch = cancellationEpoch ?? _tcpEpoch;
+    await disconnect(closeTcp: false);
+    if (expectedEpoch != _tcpEpoch) throw StateError('CONNECT_CANCELLED');
     final generation = _generation;
     final crypto = await identity.load();
     if (generation != _generation) throw StateError('CONNECT_CANCELLED');
     final candidate = AdbConnection(host, port, crypto, verbose: true);
     _connection = candidate;
     _state = candidate.onConnectionChanged.listen((value) {
-      if (!value && !_disconnecting && identical(_connection, candidate)) {
+      if (!value &&
+          !_disconnecting &&
+          !_switchingTcp &&
+          identical(_connection, candidate)) {
         _generation++;
         connected = false;
         onChanged();
@@ -225,15 +246,24 @@ class AdbSession {
       }
     });
     try {
-      final diagnostic = await establish(candidate);
+      final diagnostic = await establish(candidate).timeout(timeout);
       if (diagnostic != null) throw StateError(diagnostic);
-      bridge = await entry(candidate);
-      if (generation != _generation || !alive(candidate)) {
+      if (generation != _generation || expectedEpoch != _tcpEpoch) {
         throw StateError('CONNECT_CANCELLED');
       }
+      final candidateBridge = await entry(candidate);
+      if (generation != _generation ||
+          expectedEpoch != _tcpEpoch ||
+          !alive(candidate)) {
+        await candidateBridge.close();
+        throw StateError('CONNECT_CANCELLED');
+      }
+      bridge = candidateBridge;
+      connectedPort = port;
+      if (!publish) return;
       connected = true;
       await platform.call<void>('shell.state', {'connected': true});
-      if (!connected || !alive(candidate)) {
+      if (!connected || expectedEpoch != _tcpEpoch || !alive(candidate)) {
         throw StateError(
           'ADB disconnected while attaching the native shell bridge',
         );
@@ -242,12 +272,190 @@ class AdbSession {
       onChanged();
     } catch (error, stack) {
       try {
-        await disconnect();
+        if (identical(_connection, candidate)) {
+          await disconnect(closeTcp: false);
+        }
+        await candidate.disconnect();
       } catch (cleanup) {
         await platform.log('DISCONNECT_FAILED: $cleanup');
       }
       await platform.log('CONNECT_FAILED: $error');
       Error.throwWithStackTrace(error, stack);
+    }
+  }
+
+  /// Reuses an already trusted fixed listener before attempting any Wi-Fi bootstrap.
+  Future<bool> tryFixedTcp() async {
+    final epoch = _tcpEpoch;
+    if (await platform.call<String>('identity.read') == null) return false;
+    if (epoch != _tcpEpoch) throw StateError('ADB_TCP_SWITCH_CANCELLED');
+    try {
+      await connect(
+        '127.0.0.1',
+        5555,
+        publish: false,
+        timeout: const Duration(seconds: 3),
+        cancellationEpoch: epoch,
+      );
+      await _verifyFixedRuntime(epoch);
+      _ownsTcp = true;
+      await _publishFixed(epoch);
+      await platform.log('ADB_TCP_FIXED_REUSED=true');
+      return fixedTcp;
+    } catch (error) {
+      if (epoch != _tcpEpoch) rethrow;
+      await disconnect(closeTcp: false);
+      await platform.log('ADB_TCP_REUSE_FAILED: $error');
+      return false;
+    }
+  }
+
+  /// Bootstrap shell must be authenticated and verified, but is not published to native automation.
+  Future<void> enableFixedTcp() async {
+    final bootstrap = _connection;
+    final shell = bridge;
+    if (bootstrap == null || shell == null || !alive(bootstrap)) {
+      throw StateError('ADB_TCP_BOOTSTRAP_NOT_CONNECTED');
+    }
+    final epoch = _tcpEpoch;
+    final usb = await shell.exec('settings get global adb_enabled');
+    if (usb.exitCode != 0) throw StateError('ADB_USB_STATE_READ_FAILED');
+    if (epoch != _tcpEpoch) throw StateError('ADB_TCP_SWITCH_CANCELLED');
+    if (usb.output
+        .split(RegExp(r'\r?\n'))
+        .every((line) => line.trim() != '1')) {
+      final enabled = await shell.exec('settings put global adb_enabled 1');
+      if (enabled.exitCode != 0) {
+        throw StateError(
+          'ADB_USB_ENABLE_FAILED: enable USB debugging in Developer options',
+        );
+      }
+      if (epoch != _tcpEpoch) throw StateError('ADB_TCP_SWITCH_CANCELLED');
+      final verified = await shell.exec('settings get global adb_enabled');
+      if (verified.exitCode != 0 ||
+          !verified.output
+              .split(RegExp(r'\r?\n'))
+              .any((line) => line.trim() == '1')) {
+        throw StateError(
+          'ADB_USB_ENABLE_NOT_VERIFIED: enable USB debugging in Developer options',
+        );
+      }
+    }
+    if (epoch != _tcpEpoch) throw StateError('ADB_TCP_SWITCH_CANCELLED');
+    await platform.log('ADB_USB_DEBUGGING_ON=true');
+    if (epoch != _tcpEpoch) throw StateError('ADB_TCP_SWITCH_CANCELLED');
+    _switchingTcp = true;
+    _ownsTcp = true;
+    String? serviceError;
+    await platform.log('ADB_TCPIP_REQUESTED=5555');
+    try {
+      if (epoch != _tcpEpoch) throw StateError('ADB_TCP_SWITCH_CANCELLED');
+      final output = await modeService(bootstrap, 'tcpip:5555');
+      if (output.isNotEmpty) await platform.log('ADB_TCPIP_RESPONSE: $output');
+    } catch (error) {
+      // Restart can close the transport before its acknowledgment arrives. Reconnect proves the result.
+      serviceError = '$error';
+      await platform.log('ADB_TCPIP_TRANSPORT_ENDED: $error');
+    } finally {
+      _switchingTcp = false;
+    }
+    if (epoch != _tcpEpoch) {
+      // A restart request already in flight can finish after Stop. Close its listener too.
+      _ownsTcp = true;
+      await disconnect();
+      throw StateError('ADB_TCP_SWITCH_CANCELLED');
+    }
+    String? connectError;
+    for (var attempt = 0; attempt < fixedAttempts; attempt++) {
+      if (epoch != _tcpEpoch) throw StateError('ADB_TCP_SWITCH_CANCELLED');
+      await Future<void>.delayed(fixedRetryDelay);
+      try {
+        await connect(
+          '127.0.0.1',
+          5555,
+          publish: false,
+          timeout: const Duration(seconds: 3),
+          cancellationEpoch: epoch,
+        );
+        await _verifyFixedRuntime(epoch);
+        await _publishFixed(epoch);
+        await platform.log('ADB_TCP_FIXED_VERIFIED=127.0.0.1:5555');
+        return;
+      } catch (error) {
+        connectError = '$error';
+        await platform.log(
+          'ADB_TCP_RECONNECT_ATTEMPT=${attempt + 1} FAILED: $error',
+        );
+      }
+    }
+    await disconnect();
+    throw StateError(
+      'ADB_TCP_FIXED_FAILED: ${connectError ?? serviceError ?? 'no verified listener'}',
+    );
+  }
+
+  Future<void> _verifyFixedRuntime(int epoch) async {
+    if (epoch != _tcpEpoch) throw StateError('ADB_TCP_SWITCH_CANCELLED');
+    final shell = bridge;
+    if (shell == null) throw StateError('ADB_TCP_FIXED_SHELL_MISSING');
+    final usb = await shell.exec('settings get global adb_enabled');
+    if (usb.exitCode != 0 ||
+        !usb.output.split(RegExp(r'\r?\n')).any((line) => line.trim() == '1')) {
+      throw StateError('ADB_USB_DEBUGGING_NOT_ENABLED');
+    }
+    if (epoch != _tcpEpoch) throw StateError('ADB_TCP_SWITCH_CANCELLED');
+    final off = await shell.exec('settings put global adb_wifi_enabled 0');
+    if (off.exitCode != 0) {
+      throw StateError('ADB_WIRELESS_DEBUGGING_OFF_FAILED');
+    }
+    if (epoch != _tcpEpoch) throw StateError('ADB_TCP_SWITCH_CANCELLED');
+    final wifi = await shell.exec('settings get global adb_wifi_enabled');
+    if (wifi.exitCode != 0 ||
+        !wifi.output
+            .split(RegExp(r'\r?\n'))
+            .any((line) => line.trim() == '0')) {
+      throw StateError('ADB_WIRELESS_DEBUGGING_OFF_NOT_VERIFIED');
+    }
+    if (epoch != _tcpEpoch) throw StateError('ADB_TCP_SWITCH_CANCELLED');
+    final check = await shell.exec(shellVerificationCommand);
+    if (check.exitCode != 0 ||
+        !check.output
+            .split(RegExp(r'\r?\n'))
+            .any((line) => line.trim() == shellVerificationMarker)) {
+      throw StateError('ADB_TCP_FIXED_ECHO_FAILED');
+    }
+    await platform.log('ADB_WIRELESS_DEBUGGING_OFF_VERIFIED=true');
+  }
+
+  Future<void> _publishFixed(int epoch) async {
+    if (epoch != _tcpEpoch || _connection == null || !alive(_connection!)) {
+      throw StateError('ADB_TCP_SWITCH_CANCELLED');
+    }
+    connected = true;
+    await platform.call<void>('shell.state', {
+      'connected': true,
+      'port': 5555,
+      'fixedTcp': true,
+    });
+    if (epoch != _tcpEpoch ||
+        !connected ||
+        _connection == null ||
+        !alive(_connection!)) {
+      throw StateError('ADB_TCP_FIXED_DISCONNECTED');
+    }
+    await platform.log('SHELL_CONNECTED=true');
+    onChanged();
+  }
+
+  Future<void> connectForMobile(String host, int port) async {
+    await connect(host, port, publish: false);
+    if (port == 5555 && host == '127.0.0.1') {
+      final epoch = _tcpEpoch;
+      await _verifyFixedRuntime(epoch);
+      _ownsTcp = true;
+      await _publishFixed(epoch);
+    } else {
+      await enableFixedTcp();
     }
   }
 
@@ -293,12 +501,64 @@ class AdbSession {
     return bridge;
   }
 
-  Future<void> disconnect() => _disconnectFuture ??= _disconnect();
+  Future<void> disconnect({bool closeTcp = true}) {
+    if (closeTcp) {
+      _tcpEpoch++;
+      _switchingTcp = false;
+    }
+    if (closeTcp && _ownsTcp && _disconnectFuture != null) {
+      return _disconnectFuture!.then((_) => _ownsTcp ? disconnect() : null);
+    }
+    return _disconnectFuture ??= _disconnect(closeTcp: closeTcp);
+  }
 
-  Future<void> _disconnect() async {
+  Future<void> _stopFixedTcp(AdbConnection? connection) async {
+    String? stopError;
+    bool sent = false;
+    if (connection != null && alive(connection)) {
+      try {
+        final reply = await modeService(connection, 'usb:');
+        sent = true;
+        await platform.log('ADB_TCP_STOP_RESPONSE: $reply');
+      } catch (error) {
+        stopError = '$error';
+      }
+    }
+    if (!sent) {
+      final cleanup = AdbConnection('127.0.0.1', 5555, await identity.load());
+      try {
+        final error = await establish(cleanup)
+            .timeout(const Duration(seconds: 3));
+        if (error != null) throw StateError(error);
+        final reply = await modeService(cleanup, 'usb:');
+        await platform.log('ADB_TCP_STOP_RESPONSE: $reply');
+      } catch (error) {
+        stopError = '$error';
+      } finally {
+        await cleanup.disconnect();
+      }
+    }
+    bool closed = false;
+    for (var attempt = 0; attempt < 4; attempt++) {
+      if (await tcpPortOpen() == false) {
+        closed = true;
+        break;
+      }
+      await Future<void>.delayed(fixedRetryDelay);
+    }
+    _ownsTcp = !closed;
+    await platform.log(
+      closed
+          ? 'ADB_TCP_STOP=VERIFIED_CLOSED'
+          : 'ADB_TCP_STOP=UNKNOWN: ${stopError ?? 'port 5555 remains open or could not be checked'}; turn off USB debugging in Developer options or restart the phone',
+    );
+  }
+
+  Future<void> _disconnect({required bool closeTcp}) async {
     _disconnecting = true;
     _generation++;
     connected = false;
+    connectedPort = null;
     _pairing.cancel();
     final state = _state;
     final shell = bridge;
@@ -307,6 +567,9 @@ class AdbSession {
     bridge = null;
     _connection = null;
     try {
+      if (closeTcp && _ownsTcp) {
+        await _stopFixedTcp(connection);
+      }
       try {
         await state?.cancel();
         await shell?.close();

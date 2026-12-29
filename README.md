@@ -2,7 +2,7 @@
 
 Flutter is the main application. Dart owns on-device ADB pairing and shell sessions through
 `flutter_adb ^1.0.0` (locked to 1.0.0). Kotlin implements Android platform capabilities.
-Package `com.ambient.android`; minSdk 33; targetSdk 35; version 0.6.1.
+Package `com.ambient.android`; minSdk 33; targetSdk 35; version 0.6.2.
 
 The normal flow is consent, required Android grants, automatic phone setup, then bank selection
 and encrypted login/transaction-PIN storage using Android Keystore AES-256-GCM. There is no fixed
@@ -20,6 +20,18 @@ debugging using actual switch state, and reads pairing details across Settings w
 and connects to `127.0.0.1` with `flutter_adb`, verifies `echo SHELL_OK`, and reports exact blocked
 controls with a code-redacted Settings tree. The persistent foreground service monitors Accessibility
 and the live shell. Required owner approvals remain explicit; no Xiaomi hardware result is claimed.
+
+After the temporary Wi-Fi bootstrap, Dart verifies/enables USB debugging and opens the authenticated
+ADB service `tcpip:5555` (not a shell command). It reconnects with the same RSA identity to
+`127.0.0.1:5555`, disables Wireless debugging, reads that setting back and verifies `echo SHELL_OK`
+before publishing shell readiness. The local fixed transport can then be tested with Wi-Fi off
+and mobile data on. Startup first tries the saved identity on fixed port 5555, avoiding another
+bootstrap if that listener survives. On stock AOSP `service.adb.tcp.port` is nonpersistent;
+reboot persistence and universal OEM behavior are not promised. Any fresh bootstrap requires Wi-Fi.
+Stop requests the authenticated `usb:` service and checks that port 5555 refuses connections;
+if cleanup cannot be verified it reports UNKNOWN and names the manual shutdown control.
+USB debugging is left enabled; the user can disable it in Developer options. ADB may listen on
+network interfaces in addition to loopback, which is disclosed before setup.
 
 **Stage 2** adds consent-first auto-pairing and the on-device "Ambient" trigger, so a normal
 user does not type an IP, a port, or the six-digit code. The Stage 1 manual UI is preserved
@@ -55,6 +67,7 @@ lib/
   adb_identity.dart         persistent AdbCrypto identity
   pairing_runner.dart       cancellable AdbPairing.pair worker
   adb_session.dart          verified AdbConnection and connection lifecycle
+  adb_service.dart          authenticated tcpip:/usb: service and listener shutdown probe
   shell_bridge.dart         serialized interactive shell commands
   platform_api.dart         MethodChannel/EventChannel interface
 android/

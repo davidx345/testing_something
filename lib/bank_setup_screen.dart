@@ -148,6 +148,8 @@ class _BankSetupScreenState extends State<BankSetupScreen>
             line.startsWith('PAIR_OK') ||
             line.startsWith('ACCESSIBILITY_WATCHDOG')) {
           append(line);
+        } else if (line.startsWith('ADB_')) {
+          append(line);
         }
       }
     }, onError: (Object error) => append('Status unavailable: $error'));

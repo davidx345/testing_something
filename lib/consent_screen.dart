@@ -13,7 +13,13 @@ import 'trigger.dart';
 /// a single-line, reviewable change.
 const String consentDisclosure =
     'Ambient will open Settings and try to enable Developer options and Wireless '
-    'debugging, then pair with this phone. You must approve notifications and '
+    'debugging, then pair with this phone. Initial setup needs any Wi-Fi connection. '
+    'Ambient enables USB debugging and starts authenticated ADB on port 5555, '
+    'then disables Wireless debugging and checks the local shell. After this succeeds, '
+    'you can switch to mobile data. A reboot may require Wi-Fi setup again. '
+    'Port 5555 may also listen on your network; only pair tools you trust. '
+    'Stop disconnects Ambient and tries to close that port, reporting any failure. '
+    'You must approve notifications and '
     'enable Accessibility yourself. A phone security prompt may need your approval. '
     'Ambient then tests your bank on a separate screen; some phones or bank apps '
     'may reject it. If you choose to save login details and a transaction PIN, they stay encrypted on this '
@@ -241,6 +247,7 @@ class _ConsentScreenState extends State<ConsentScreen>
             const Text(consentDisclosure, style: TextStyle(fontSize: 16)),
             const SizedBox(height: 8),
             const Text(
+              'Connect to any Wi-Fi for the first setup; it does not need Internet. '
               'After you enable Accessibility, Ambient navigates Settings automatically. '
               'Approve a phone security prompt if Android asks. If the phone blocks a step, '
               'Ambient names the exact control.',
@@ -284,7 +291,9 @@ class _ConsentScreenState extends State<ConsentScreen>
               const ListTile(
                 leading: Icon(Icons.check_circle),
                 title: Text('Ambient is set up'),
-                subtitle: Text('SHELL_CONNECTED=true'),
+                subtitle: Text(
+                  'Verified local ADB on 127.0.0.1:5555. You can now test with Wi-Fi off.',
+                ),
               ),
             if (_probeLines.isNotEmpty) SelectableText(_probeLines.join('\n')),
           ],

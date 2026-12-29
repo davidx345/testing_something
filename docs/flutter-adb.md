@@ -12,8 +12,13 @@ implementing pairing in Kotlin or running an executable.
 2. In a cancellable isolate call AdbPairing.pair(host, pairingPort, code, crypto).
 3. Restore the same keypair and call AdbConnection(host, connectPort, crypto).connect().
 4. Open connection.openShell(), execute a verification command, and require its real output
-   and exit marker before publishing SHELL_CONNECTED=true.
-5. Keep that connection and shell stream; serialize native and Dart commands with unique
+   and exit marker while keeping bootstrap readiness unpublished.
+5. Verify/enable USB debugging. Open the null-terminated ADB service `tcpip:5555` through
+   `connection.open`, then reconnect with the same RSA identity to `127.0.0.1:5555`.
+   Turn Wireless debugging off, read back `adb_wifi_enabled=0` and require another real
+   `echo SHELL_OK` before publishing SHELL_CONNECTED=true. This permits testing mobile data
+   after the temporary Wi-Fi bootstrap; the app does not promise reboot persistence.
+6. Keep that connection and shell stream; serialize native and Dart commands with unique
    completion markers. Stop, timeout, channel closure and debugging revocation invalidate it.
 
 The boolean pairing API discards its detailed result. The app captures available verbose
@@ -31,3 +36,6 @@ credential restrictions. Every fallback is logged.
 
 An actual phone, active pairing dialog, fresh ports and manual consent are required to test
 self-adbd compatibility. No device-specific success or failure can be inferred from unit tests.
+
+Stop requests `usb:` and probes port 5555. Missing acknowledgments during adbd restart are
+reported; reconnect+echo determines startup success and a refused socket determines cleanup.

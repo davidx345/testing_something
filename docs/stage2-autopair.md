@@ -9,9 +9,15 @@ fallback whenever auto-pairing cannot read the screen.
 
 ## What is honest about this build
 
-Version 0.6.1 implements the seven-tap sequence and switch-state verification. The previous
+Version 0.6.2 retains the seven-tap sequence and switch-state verification. The previous
 blanket claim that Android rejects Accessibility clicks on Build number was incorrect. Device
 and ROM behavior must be verified; the app reports the exact blocked control when a step fails.
+
+After pairing, Dart now requests authenticated `tcpip:5555`, reconnects to fixed loopback,
+disables Wireless debugging and checks a real shell echo before readiness. Initial bootstrap
+needs temporary Wi-Fi; subsequent local fixed-port use can be tested on mobile data. Standard
+Android does not guarantee the nonpersistent TCP listener survives reboot. Stop requests `usb:`
+and verifies listener closure; any unknown result is reported explicitly.
 
 | Step | Automatable? | Why |
 | --- | --- | --- |
